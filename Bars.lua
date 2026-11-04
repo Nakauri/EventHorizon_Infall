@@ -4692,9 +4692,98 @@ local function ApplyCastBarVisibility()
 end
 ns.ApplyCastBarVisibility = ApplyCastBarVisibility
 
+-- Shapes the saved settings table: old layouts migrated, missing tables made, dead keys
+-- dropped. Runs at load, and again if the saved settings arrive after login.
+function EHF.NormalizeDB()
+    if InfallDB then InfallDB.laneLog = nil; InfallDB.laneLogOn = nil end
+    -- Migrate old flat InfallDB to profile structure
+    if InfallDB and not InfallDB.profiles then
+        local oldToggles = {}
+        for _, key in ipairs({"reactiveIcons", "desaturateOnCooldown", "redshift",
+            "pandemicPulse", "locked", "hideBlizzCastBar", "hideBlizzECM",
+            "buffLayerAbove", "hideIcons", "clickthrough"}) do
+            if InfallDB[key] ~= nil then
+                oldToggles[key] = InfallDB[key]
+                InfallDB[key] = nil
+            end
+        end
+        -- Migrate autohide -> redshift
+        if InfallDB.autohide ~= nil then
+            oldToggles.redshift = InfallDB.autohide
+            InfallDB.autohide = nil
+        end
+        -- Preserve global fields
+        local pos = InfallDB.position
+        local cs = InfallDB.chargeSpells
+        local cd = InfallDB.chargeDurations
+        local hidden = InfallDB.hiddenCooldownIDs
+
+        InfallDB = {
+            profiles = {},
+            position = pos,
+            chargeSpells = cs or {},
+            chargeDurations = cd or {},
+            hiddenCooldownIDs = hidden or {},
+            pendingMigration = oldToggles,
+        }
+    end
+    InfallDB.profiles = InfallDB.profiles or {}
+    InfallDB.namedProfiles = InfallDB.namedProfiles or {}
+    InfallDB.chargeSpells = InfallDB.chargeSpells or {}
+    InfallDB.chargeDurations = InfallDB.chargeDurations or {}
+    AC.LoadDB()
+
+    -- Drop recorded charge bases: a reading taken during a loading screen
+    -- or a different talent build can pin a spell below its real count.
+    InfallDB.chargeObserved = nil
+
+    -- Saved data no code reads. The flat toggles are only read by the
+    -- migration above, which runs only when there are no profiles.
+    for _, key in ipairs({ "iconVis", "castStripLog", "pmLog", "flashLog", "flashLog2",
+        "auraPermanentUser", "pairingRepair", "reactiveIcons", "desaturateOnCooldown",
+        "redshift", "pandemicPulse", "locked", "hideBlizzCastBar", "hideBlizzECM",
+        "buffLayerAbove", "hideIcons" }) do
+        InfallDB[key] = nil
+    end
+    for specKey, profile in pairs(InfallDB.profiles) do
+        if type(specKey) == "string" and specKey:match("%-0$") then
+            InfallDB.profiles[specKey] = nil
+        elseif type(profile) == "table" then
+            profile.chargeResetBy, profile.castBar, profile.trinketSlots = nil, nil, nil
+            if type(profile.extras) == "table" then
+                for i = #profile.extras, 1, -1 do
+                    local e = profile.extras[i]
+                    if type(e) ~= "table" or e.type ~= "custom" then table.remove(profile.extras, i) end
+                end
+            end
+        end
+    end
+    ns._svSeen = InfallDB
+end
+
+-- True when the saved settings global was replaced after load: normalizes it and
+-- reapplies this spec's profile from it, so nothing on screen is saved over it.
+function EHF.AdoptLiveDB()
+    if ns._svSeen == nil or InfallDB == ns._svSeen or type(InfallDB) ~= "table" then return false end
+    EHF.NormalizeDB()
+    if ns.Report and ns.Report.Log then ns.Report.Log("sv adopted") end
+    local pos = InfallDB.position
+    if pos and pos.point and EH_Parent then
+        EH_Parent:ClearAllPoints()
+        EH_Parent:SetPoint(pos.point, UIParent, pos.relPoint, pos.x, pos.y)
+    end
+    if ns.currentSpecKey then
+        ns.currentSpecKey = nil
+        ProcessSpecChange()
+    end
+    return true
+end
+ns.AdoptLiveDB = EHF.AdoptLiveDB
+
 local loginInitFrame = CreateFrame("Frame")
 loginInitFrame:RegisterEvent("PLAYER_LOGIN")
 loginInitFrame:SetScript("OnEvent", function()
+    EHF.AdoptLiveDB()
 
     -- CDM is required; auto-enable if available but toggled off
     local cdmAvailable = C_CooldownViewer and C_CooldownViewer.IsCooldownViewerAvailable and C_CooldownViewer.IsCooldownViewerAvailable()
@@ -4882,81 +4971,20 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
     if event == "ADDON_LOADED" then
         local loadedAddon = ...
         if loadedAddon == ADDON_NAME then
-            if InfallDB then InfallDB.laneLog = nil; InfallDB.laneLogOn = nil end
-            -- Migrate old flat InfallDB to profile structure
-            if InfallDB and not InfallDB.profiles then
-                local oldToggles = {}
-                for _, key in ipairs({"reactiveIcons", "desaturateOnCooldown", "redshift",
-                    "pandemicPulse", "locked", "hideBlizzCastBar", "hideBlizzECM",
-                    "buffLayerAbove", "hideIcons", "clickthrough"}) do
-                    if InfallDB[key] ~= nil then
-                        oldToggles[key] = InfallDB[key]
-                        InfallDB[key] = nil
-                    end
-                end
-                -- Migrate autohide -> redshift
-                if InfallDB.autohide ~= nil then
-                    oldToggles.redshift = InfallDB.autohide
-                    InfallDB.autohide = nil
-                end
-                -- Preserve global fields
-                local pos = InfallDB.position
-                local cs = InfallDB.chargeSpells
-                local cd = InfallDB.chargeDurations
-                local hidden = InfallDB.hiddenCooldownIDs
-
-                InfallDB = {
-                    profiles = {},
-                    position = pos,
-                    chargeSpells = cs or {},
-                    chargeDurations = cd or {},
-                    hiddenCooldownIDs = hidden or {},
-                    pendingMigration = oldToggles,
-                }
-            end
-            InfallDB.profiles = InfallDB.profiles or {}
-            InfallDB.namedProfiles = InfallDB.namedProfiles or {}
-            InfallDB.chargeSpells = InfallDB.chargeSpells or {}
-            InfallDB.chargeDurations = InfallDB.chargeDurations or {}
-            AC.LoadDB()
-
-            -- Drop recorded charge bases: a reading taken during a loading screen
-            -- or a different talent build can pin a spell below its real count.
-            InfallDB.chargeObserved = nil
-
-            -- Saved data no code reads. The flat toggles are only read by the
-            -- migration above, which runs only when there are no profiles.
-            for _, key in ipairs({ "iconVis", "castStripLog", "pmLog", "flashLog", "flashLog2",
-                "auraPermanentUser", "pairingRepair", "reactiveIcons", "desaturateOnCooldown",
-                "redshift", "pandemicPulse", "locked", "hideBlizzCastBar", "hideBlizzECM",
-                "buffLayerAbove", "hideIcons" }) do
-                InfallDB[key] = nil
-            end
-            for specKey, profile in pairs(InfallDB.profiles) do
-                if type(specKey) == "string" and specKey:match("%-0$") then
-                    InfallDB.profiles[specKey] = nil
-                elseif type(profile) == "table" then
-                    profile.chargeResetBy, profile.castBar, profile.trinketSlots = nil, nil, nil
-                    if type(profile.extras) == "table" then
-                        for i = #profile.extras, 1, -1 do
-                            local e = profile.extras[i]
-                            if type(e) ~= "table" or e.type ~= "custom" then table.remove(profile.extras, i) end
-                        end
-                    end
-                end
-            end
+            EHF.NormalizeDB()
 
             if not InfallDB.seenWelcome then
                 InfallDB.seenWelcome = true
                 print("|cff00ff00[Infall]|r Loaded. Type |cffffff00/infall setup|r for settings or |cffffff00/infall|r for commands.")
             end
         end
-        
+
     elseif event == "UNIT_SPELLCAST_SENT" then
         -- The spell just went out, so the newest press is the one that won.
         if ns.PressMarks_MarkWinner then ns.PressMarks_MarkWinner() end
 
     elseif event == "PLAYER_ENTERING_WORLD" then
+        EHF.AdoptLiveDB()
         if ns.PressMarks_Reset then ns.PressMarks_Reset() end
         ns._pmLastPress, ns._pmSeamUntil, ns._pmMissed = nil, nil, nil
         local isInitialLogin, isReloadingUi = ...

@@ -71,7 +71,7 @@ CONFIG.spellGeneration = {
             {spellID = 1273485, bonus = 1},  -- Lava Flows
         },
     },
-    [188443] = {base = 2},  -- Chain Lightning (per target, prediction uses single target)
+    [188443] = {base = 3},  -- Chain Lightning (per target, prediction uses single target)
 }
 
 -- ============================================================================

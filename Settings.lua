@@ -891,6 +891,9 @@ function ns.ApplyProfile(profile)
 end
 
 function ns.SaveCurrentProfile()
+    -- Saved settings that arrived late replace what is on screen; writing first would
+    -- put the defaults over the real profile.
+    if ns.AdoptLiveDB and ns.AdoptLiveDB() then return end
     local specKey = ns.currentSpecKey
     -- Warned once per unsaved run, not silently dropped: the caller sites all
     -- ignore the return, so the change is live on screen either way.
@@ -948,9 +951,11 @@ function ns.SaveCurrentProfile()
 end
 
 -- Forever: retail class config ids that also exist there would pair by accident.
+-- Power generation comes from the generated Forever table instead.
 if ns.IS_FOREVER then
     CONFIG.buffMappings, CONFIG.extraCasts, CONFIG.stackMappings = {}, {}, {}
-    CONFIG.spellGeneration, CONFIG.chargeOverflow = {}, {}
+    CONFIG.spellGeneration = DeepCopy(ns.SPELL_GENERATION_FOREVER or {})
+    CONFIG.chargeOverflow = {}
 end
 
 -- Snapshot defaults for Reset to Default

@@ -90,16 +90,38 @@ local function IsCdmBuffActive(cdID)
     return false
 end
 
+-- An entry's own amount: base a tick, raised per level above baseLevel up to maxLevel, times ticks.
+local function GenerationBase(entry)
+    local perTick = entry.base or 0
+    if entry.perLevel and entry.baseLevel and entry.maxLevel then
+        local level = UnitLevel("player")
+        if type(level) == "number" and not issecretvalue(level) then
+            local steps = math.min(level, entry.maxLevel) - entry.baseLevel
+            if steps > 0 then perTick = perTick + math.floor(entry.perLevel * steps) end
+        end
+    end
+    return perTick * (entry.ticks or 1)
+end
+
+local function TargetGivesPower(entry)
+    if entry.targetPower == nil then return true end
+    if not ns.HasTarget() then return false end
+    local ok, pType = pcall(UnitPowerType, "target")
+    if not ok or type(pType) ~= "number" or issecretvalue(pType) then return false end
+    return pType == entry.targetPower
+end
+
 local function GetSpellGeneration(spellID)
     if not spellID or issecretvalue(spellID) then return 0 end
+    local genTable = CONFIG.spellGeneration
+    local entry = genTable and genTable[spellID]
+    if entry and not TargetGivesPower(entry) then return 0 end
     local rb = CONFIG.resourceBar
     if rb and rb.generationOverrides and rb.generationOverrides[spellID] then
         return rb.generationOverrides[spellID]
     end
-    local genTable = CONFIG.spellGeneration
-    if not genTable or not genTable[spellID] then return 0 end
-    local entry = genTable[spellID]
-    local total = entry.base or 0
+    if not entry then return 0 end
+    local total = GenerationBase(entry)
     if entry.talents then
         for _, talent in ipairs(entry.talents) do
             if talent.spellID and ns.IsTalentKnown(talent.spellID)
@@ -111,21 +133,24 @@ local function GetSpellGeneration(spellID)
     return total
 end
 
+-- Up front cost, then cost per second (a channel that drains as it runs).
 local function GetCastSpellCost(spellID)
-    if not spellID then return 0 end
+    if not spellID then return 0, 0 end
     local fn = (C_Spell and C_Spell.GetSpellPowerCost) or GetSpellPowerCost
-    if not fn then return 0 end
+    if not fn then return 0, 0 end
     local ok, costs = pcall(fn, spellID)
-    if not ok or not costs then return 0 end
+    if not ok or not costs then return 0, 0 end
     for _, info in ipairs(costs) do
         local pType = info.type
         if pType and not issecretvalue(pType) and pType == currentPowerType then
+            local perSec = info.costPerSec
+            if type(perSec) ~= "number" or issecretvalue(perSec) then perSec = 0 end
             local c = info.cost or info.minCost
-            if not c or issecretvalue(c) then return 0 end
-            return c
+            if not c or issecretvalue(c) then return 0, perSec end
+            return c, perSec
         end
     end
-    return 0
+    return 0, 0
 end
 
 -- FRAME CREATION
@@ -285,6 +310,7 @@ end
 -- POWER UPDATES
 
 local channelPredActive = false
+local channelAwaitCost, channelStartAt = false, 0
 
 UpdateResourceBar = function()
     if not resourceBar or currentPowerType == nil then return end
@@ -402,16 +428,28 @@ UpdatePrediction = function()
         return
     end
 
-    local cost = GetCastSpellCost(spellID)
+    local cost, costPerSec = GetCastSpellCost(spellID)
     local generation = GetSpellGeneration(spellID)
 
-    -- Channel generation: frozen reference bar, engine-driven
-    if isChannel and generation > 0 and cost == 0 and predictionRefBar then
+    -- Channels paid up front: the cost is already off the bar, so freeze a reference at
+    -- the current power and draw only what the channel will still give. A paid channel
+    -- waits for its cost to land (or a short timeout) before freezing.
+    if isChannel and costPerSec == 0 and predictionRefBar then
         if not channelPredActive then
+            if cost > 0 and channelAwaitCost and GetTime() - channelStartAt < 0.3 then
+                HidePredictionVisuals()
+                return
+            end
             predictionRefBar:SetMinMaxValues(0, currentPowerMax)
             predictionRefBar:SetValue(UnitPower("player", currentPowerType))
-            local totalGen = generation + GetRegenRate() * totalDurS
+            local totalGen = generation + GetRegenRate() * (remainingDurS or totalDurS)
             local totalGenPx = totalGen / currentPowerMax * barWidth
+            channelPredActive = true
+            lastPredSign = 1
+            if totalGenPx < 1 then
+                HidePredictionVisuals()
+                return
+            end
             local predRefFillTex = predictionRefBar:GetStatusBarTexture()
             gainOverlay:ClearAllPoints()
             gainOverlay:SetPoint("TOPLEFT", fillTex, "TOPRIGHT", 0, 0)
@@ -420,12 +458,12 @@ UpdatePrediction = function()
             gainOverlay:SetColorTexture(gc[1], gc[2], gc[3], gc[4] or 0.3)
             gainOverlay:Show()
             costOverlay:Hide()
-            channelPredActive = true
-            lastPredSign = 1
             if predText and rb.showPredText then
                 local deltaStr = "+" .. string.format("%.0f", totalGen)
                 predText:SetText(rb.predTextParens ~= false and ("(" .. deltaStr .. ")") or deltaStr)
                 predText:Show()
+            elseif predText then
+                predText:Hide()
             end
         end
         return
@@ -436,7 +474,10 @@ UpdatePrediction = function()
 
     -- Hardcasts and costs: per-frame smoothed width
     local netDelta
-    if cost > 0 then
+    if isChannel and costPerSec > 0 then
+        -- Drains as it runs: what is left to drain, less what it gives back.
+        netDelta = generation + (GetRegenRate() - costPerSec) * (remainingDurS or totalDurS)
+    elseif cost > 0 then
         netDelta = -cost
     else
         local regen = GetRegenRate() * totalDurS
@@ -506,8 +547,16 @@ local function OnEvent(self, event, ...)
 
     if event == "UNIT_POWER_FREQUENT" then
         if (...) == "player" then
+            if select(2, ...) == currentPowerToken then channelAwaitCost = false end
             ObservePowerTick()
-            UpdateResourceBar()
+            -- UNIT_MAXPOWER alone can leave the max behind.
+            local m = currentPowerType ~= nil and currentPowerMax > 0
+                and UnitPowerMax("player", currentPowerType)
+            if m and not issecretvalue(m) and m > 0 and m ~= currentPowerMax then
+                UpdateMaxPower()
+            else
+                UpdateResourceBar()
+            end
         end
 
     elseif event == "UNIT_MAXPOWER" then
@@ -539,9 +588,10 @@ local function OnEvent(self, event, ...)
             if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
         end)
 
-    elseif event == "UNIT_SPELLCAST_CHANNEL_START" then
+    elseif event == "UNIT_SPELLCAST_CHANNEL_START" or event == "UNIT_SPELLCAST_EMPOWER_START" then
         if (...) == "player" then
             ClearPrediction()
+            channelAwaitCost, channelStartAt = true, GetTime()
         end
 
     elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then
@@ -593,6 +643,7 @@ RebuildResourceBar = function()
     eventFrame:RegisterUnitEvent("UNIT_MAXPOWER", "player")
     eventFrame:RegisterUnitEvent("UNIT_DISPLAYPOWER", "player")
     eventFrame:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_START", "player")
+    eventFrame:RegisterUnitEvent("UNIT_SPELLCAST_EMPOWER_START", "player")
     eventFrame:RegisterUnitEvent("UNIT_SPELLCAST_CHANNEL_STOP", "player")
     eventFrame:RegisterUnitEvent("UNIT_SPELLCAST_STOP", "player")
     eventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
@@ -911,7 +962,7 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
             local isKnown = ns.IsTalentKnown(spellID)
             if isKnown then
             local spellName = C_Spell and C_Spell.GetSpellName and C_Spell.GetSpellName(spellID) or ("#" .. spellID)
-            local total = entry.base or 0
+            local total = GenerationBase(entry)
             local parts = {}
 
             if entry.talents then

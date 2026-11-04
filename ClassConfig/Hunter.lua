@@ -128,9 +128,10 @@ CONFIG.stackMappings = {}
 
 -- Values measured from SPELL_ENERGIZE in a combat log, not from tooltips.
 CONFIG.spellGeneration = {
-    [56641] = {  -- Steady Shot, one energize of 25
+    [56641] = {  -- Steady Shot, one energize of 20 before talents
         base = 20,
         talents = {
+            {spellID = 321018, bonus = 10}, -- Improved Steady Shot
             {spellID = 450379, bonus = 5},  -- Invigorating Pulse
         },
     },

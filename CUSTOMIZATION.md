@@ -731,6 +731,8 @@ When enabled, shows overlays on the resource bar that preview the cost or gain o
 
 Predictive power works for cast-time and channeled spells. Instant spells have no cast bar to predict during, so they do not show overlays.
 
+A channel that costs power up front has already paid by the time it starts, so it shows only what it will still give you. A channel that drains power as it runs shows what it has left to drain. On WoW Forever the generators come from the game's spell data (Drain Mana, only while your target uses mana).
+
 ### Current Value Text
 
 Shows the current power value as a number on the resource bar.

@@ -101,14 +101,16 @@ CONFIG.stackMappings = {
 
 CONFIG.spellGeneration = {
     [190984] = {  -- Wrath
-        base = 8,
+        base = 6,
         talents = {
+            {spellID = 406890, bonus = 2},  -- Wild Surges
             {spellID = 114107, bonus = 3, requiresAura = 48517, requiresCdmBuff = 78},  -- Soul of the Forest during Solar Eclipse
         },
     },
     [194153] = {  -- Starfire
-        base = 10,
+        base = 8,
         talents = {
+            {spellID = 406890, bonus = 2},  -- Wild Surges
             {spellID = 114107, bonus = 4, requiresAura = 48518, requiresCdmBuff = 76},  -- Soul of the Forest during Lunar Eclipse
         },
     },

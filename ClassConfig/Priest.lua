@@ -64,7 +64,7 @@ CONFIG.stackMappings = {
 CONFIG.spellGeneration = {
     [8092]   = {base = 6},   -- Mind Blast (has cast time at lower levels)
     [15407]  = {base = 18},  -- Mind Flay (channeled, total over full channel)
-    [391403] = {base = 12},  -- Mind Flay: Insanity (channeled, shorter duration)
+    [391403] = {base = 8},   -- Mind Flay: Insanity (channeled, shorter duration)
     [34914]  = {base = 4},   -- Vampiric Touch
     [263165] = {base = 24},  -- Void Torrent (channeled, total over full channel)
 }
