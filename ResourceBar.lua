@@ -592,6 +592,8 @@ local function OnEvent(self, event, ...)
         if (...) == "player" then
             ClearPrediction()
             channelAwaitCost, channelStartAt = true, GetTime()
+            if ns.RecChannelCost then ns.RecChannelCost(select(3, ...), currentPowerType) end
+            if ns.RecChannelRegen then ns.RecChannelRegen(select(3, ...)) end
         end
 
     elseif event == "UNIT_SPELLCAST_CHANNEL_STOP" then
@@ -779,40 +781,42 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
     local tab = CreateFrame("Frame", nil, contentArea)
     tab:SetAllPoints()
     tab:Hide()
-    tabFrames[6] = tab
+    tabFrames[ns.SettingsTabIndex("Resource")] = tab
 
     local _, content = CreateScrollableContent(tab)
 
-    local yOff = 10
-    local function AddWidget(widget, gap)
+    -- pred: shown only while it returns true (a master toggle's dependents).
+    local rbFlow = ns.NewSettingsFlow(content)
+    rbFlow.Spacer(10)
+    local function AddWidget(widget, pred, gap, x)
         widget:SetParent(content)
-        widget:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -yOff)
         widget:Show()
-        yOff = yOff + (widget:GetHeight() or 30) + (gap or 6)
+        return rbFlow.Add(widget, pred, gap or 6, x)
     end
 
-    local function AddHeader(text)
-        local h = CreateSectionHeader(content, text)
-        h:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -yOff)
-        yOff = yOff + 24
+    local function AddHeader(text, pred)
+        rbFlow.Add(CreateSectionHeader(content, text), pred, 8, nil, true)
     end
 
-    local function AddDescription(text)
+    local function AddDescription(text, pred)
         local d = content:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        d:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -yOff)
         d:SetWidth(500)
         d:SetJustifyH("LEFT")
         d:SetSpacing(2)
         d:SetText(text)
-        yOff = yOff + d:GetStringHeight() + 8
+        rbFlow.Add(d, pred, 8, nil, true)
     end
 
-    local function AddSpacer(px)
-        yOff = yOff + (px or 10)
+    local function AddSpacer(px, pred)
+        rbFlow.Spacer(px or 10, pred)
     end
 
     if not CONFIG.resourceBar then CONFIG.resourceBar = {} end
     local rb = CONFIG.resourceBar
+    local function On() return rb.enabled end
+    local function GhostOn() return rb.enabled and rb.ghostEnabled end
+    local function TextOn() return rb.enabled and rb.showText end
+    local function PredTextOn() return rb.enabled and rb.showPredText end
 
     local function SaveAndRebuild()
         ns.RebuildResourceBar()
@@ -825,10 +829,11 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
         rb.enabled or false, function(v)
         rb.enabled = v
         SaveAndRebuild()
+        rbFlow.Relayout()
     end)
     AddWidget(enableCB)
 
-    AddHeader("Appearance")
+    AddHeader("Appearance", On)
 
     local posFrame = CreateFrame("Frame", nil, content)
     posFrame:SetSize(300, 26)
@@ -854,21 +859,21 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
     posTop:SetScript("OnClick", function() rb.position = "TOP"; UpdatePosHighlight(); SaveAndRebuild() end)
     posBot:SetScript("OnClick", function() rb.position = "BOTTOM"; UpdatePosHighlight(); SaveAndRebuild() end)
     UpdatePosHighlight()
-    AddWidget(posFrame)
+    AddWidget(posFrame, On)
 
     local heightSlider = CreateSlider(content, "Bar Height (px)", 2, 20, 1, rb.height or 4, function(v)
         rb.height = v
         SaveAndRebuild()
     end)
-    AddWidget(heightSlider)
+    AddWidget(heightSlider, On)
 
     local gapSlider = CreateSlider(content, "Gap From Frame (px)", 0, 10, 1, rb.gap or 0, function(v)
         rb.gap = v
         SaveAndRebuild()
     end)
-    AddWidget(gapSlider)
+    AddWidget(gapSlider, On)
 
-    AddDescription("Everything sharing this edge, drawn nearest the frame first. Stack pips and the icon strip show the same list from their own tabs.")
+    AddDescription("Everything sharing this edge, drawn nearest the frame first. Stack pips and the icon strip show the same list from their own tabs.", On)
 
     local orderCtl
     if ns.CreateEdgeOrderControl then
@@ -876,7 +881,7 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
             function() return rb.position or "BOTTOM" end,
             function() return rb.enabled and { kind = "resource" } or nil end,
             SaveAndRebuild)
-        AddWidget(orderCtl)
+        AddWidget(orderCtl, On)
     end
     local function UpdateOrderText()
         if orderCtl then orderCtl.Refresh() end
@@ -889,7 +894,7 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
         rb.barColor = {c[1], c[2], c[3], c[4] or 1}
         SaveAndRebuild()
     end)
-    AddWidget(barSwatch)
+    AddWidget(barSwatch, On)
 
     local resetBtn = CreateFrame("Button", nil, content, "UIPanelButtonTemplate")
     resetBtn:SetSize(140, 22)
@@ -900,62 +905,62 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
         barSwatch:SetColor(GetAutoColor())
         SaveAndRebuild()
     end)
-    AddWidget(resetBtn)
+    AddWidget(resetBtn, On)
 
     local bgSwatch = CreateColorSwatch(content, "Background Colour",
         rb.bgColor and DeepCopy(rb.bgColor) or {0.08, 0.08, 0.08, 0.8}, function(c)
         rb.bgColor = {c[1], c[2], c[3], c[4]}
         SaveAndRebuild()
     end)
-    AddWidget(bgSwatch)
+    AddWidget(bgSwatch, On)
 
     local borderSwatch = CreateColorSwatch(content, "Border Colour",
         rb.borderColor and DeepCopy(rb.borderColor) or DeepCopy(CONFIG.bordercolor or {0, 0, 0, 1}), function(c)
         rb.borderColor = {c[1], c[2], c[3], c[4]}
         SaveAndRebuild()
     end)
-    AddWidget(borderSwatch)
+    AddWidget(borderSwatch, On)
 
     local borderSlider = CreateSlider(content, "Border Size (px)", 0, 4, 1, rb.borderSize or 1, function(v)
         rb.borderSize = v
         SaveAndRebuild()
     end)
-    AddWidget(borderSlider)
+    AddWidget(borderSlider, On)
 
-    AddSpacer(10)
-    AddHeader("Predictive Power")
-    AddDescription("Shows the cost or gain of your current cast as an overlay on the resource bar.")
+    AddSpacer(10, On)
+    AddHeader("Predictive Power", On)
+    AddDescription("Shows the cost or gain of your current cast as an overlay on the resource bar.", On)
 
     local predCB = CreateCheckbox(content, "Enable Predictive Power", nil,
         rb.ghostEnabled or false, function(v)
         rb.ghostEnabled = v
         SaveAndRebuild()
+        rbFlow.Relayout()
     end)
-    AddWidget(predCB)
+    AddWidget(predCB, On)
 
     local gainSwatch = CreateColorSwatch(content, "Gain Colour",
         rb.ghostColor and DeepCopy(rb.ghostColor) or {1, 1, 1, 0.3}, function(c)
         rb.ghostColor = {c[1], c[2], c[3], c[4]}
         SaveAndRebuild()
     end)
-    AddWidget(gainSwatch)
+    AddWidget(gainSwatch, GhostOn)
 
     local costSwatchWidget = CreateColorSwatch(content, "Cost Colour",
         rb.costColor and DeepCopy(rb.costColor) or {0.8, 0.2, 0.2, 0.5}, function(c)
         rb.costColor = {c[1], c[2], c[3], c[4]}
         SaveAndRebuild()
     end)
-    AddWidget(costSwatchWidget)
+    AddWidget(costSwatchWidget, GhostOn)
 
     if CONFIG.spellGeneration then
-        AddSpacer(6)
+        AddSpacer(6, GhostOn)
         local genLabel = content:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        genLabel:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -yOff)
         genLabel:SetText("Power Generators")
         genLabel:SetTextColor(0.7, 0.7, 0.7)
-        yOff = yOff + 16
+        rbFlow.Add(genLabel, GhostOn, 4, nil, true)
 
-        AddDescription("Click a value to override it. These are defined in your class config.")
+        AddDescription("Click a value to override it. These are defined in your class config.", GhostOn)
         if not rb.generationOverrides then rb.generationOverrides = {} end
 
         for spellID, entry in pairs(CONFIG.spellGeneration) do
@@ -987,7 +992,7 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
 
             local rowFrame = CreateFrame("Frame", nil, content)
             rowFrame:SetSize(490, 18)
-            rowFrame:SetPoint("TOPLEFT", content, "TOPLEFT", 14, -yOff)
+            rbFlow.Add(rowFrame, GhostOn, 2, 14)
 
             local rowText = rowFrame:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
             rowText:SetPoint("LEFT", 0, 0)
@@ -1057,76 +1062,77 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
             end)
 
             rowFrame:Show()
-            yOff = yOff + 20
         end -- if isKnown
         end -- for spellID
     end
 
-    AddSpacer(10)
-    AddHeader("Current Value Text")
+    AddSpacer(10, On)
+    AddHeader("Current Value Text", On)
 
     local textCB = CreateCheckbox(content, "Show Current Value",
         "Displays the current power value as text on the resource bar",
         rb.showText or false, function(v)
         rb.showText = v
         SaveAndRebuild()
+        rbFlow.Relayout()
     end)
-    AddWidget(textCB)
+    AddWidget(textCB, On)
 
     local fontDropdown = CreateDropdown(content, "Font", GetFontOptions(), rb.font, function(v)
         rb.font = v
         SaveAndRebuild()
     end, true, true)
-    AddWidget(fontDropdown)
+    AddWidget(fontDropdown, TextOn)
 
     local fontSizeSlider = CreateSlider(content, "Font Size", 6, 24, 1, rb.fontSize or 14, function(v)
         rb.fontSize = v
         SaveAndRebuild()
     end)
-    AddWidget(fontSizeSlider)
+    AddWidget(fontSizeSlider, TextOn)
 
     local fontFlagsDropdown = CreateDropdown(content, "Font Flags", FONT_FLAG_OPTIONS, rb.fontFlags, function(v)
         rb.fontFlags = v
         SaveAndRebuild()
     end)
-    AddWidget(fontFlagsDropdown)
+    AddWidget(fontFlagsDropdown, TextOn)
 
     local textColorSwatch = CreateColorSwatch(content, "Colour",
         rb.textColor and DeepCopy(rb.textColor) or {1, 1, 1, 1}, function(c)
         rb.textColor = {c[1], c[2], c[3], c[4] or 1}
         SaveAndRebuild()
     end)
-    AddWidget(textColorSwatch)
+    AddWidget(textColorSwatch, TextOn)
 
     local anchorDropdown = CreateDropdown(content, "Text Anchor", ANCHOR_POINTS, rb.textAnchor or "CENTER", function(v)
         rb.textAnchor = v
         rb.textRelPoint = v
         SaveAndRebuild()
     end)
-    AddWidget(anchorDropdown)
+    AddWidget(anchorDropdown, TextOn)
 
     local offXSlider = CreateSlider(content, "Text Offset X", -50, 50, 1, rb.textOffsetX or 0, function(v)
         rb.textOffsetX = v
         SaveAndRebuild()
     end)
-    AddWidget(offXSlider)
+    AddWidget(offXSlider, TextOn)
 
     local offYSlider = CreateSlider(content, "Text Offset Y", -50, 50, 1, rb.textOffsetY or 0, function(v)
         rb.textOffsetY = v
         SaveAndRebuild()
     end)
-    AddWidget(offYSlider)
+    AddWidget(offYSlider, TextOn)
 
-    AddSpacer(10)
-    AddHeader("Predictive Value Text")
-    AddDescription("Shows the predicted power change during casts and channels, IE (+18) or (-35).")
+    AddSpacer(10, On)
+    AddHeader("Predictive Value Text", On)
+    AddDescription("Shows the predicted power change during casts and channels, IE (+18) or (-35).", On)
 
     local predTextCB = CreateCheckbox(content, "Show Predictive Value", nil,
         rb.showPredText or false, function(v)
         rb.showPredText = v
         SaveAndRebuild()
+        rbFlow.Relayout()
     end)
-    AddWidget(predTextCB)
+    AddWidget(predTextCB, On)
 
     local predParensCB = CreateCheckbox(content, "Show Parentheses",
         "Wrap the value in parentheses, IE (+18) vs +18",
@@ -1134,32 +1140,32 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
         rb.predTextParens = v
         SaveAndRebuild()
     end)
-    AddWidget(predParensCB)
+    AddWidget(predParensCB, PredTextOn)
 
     local predFontDropdown = CreateDropdown(content, "Font", GetFontOptions(), rb.predFont, function(v)
         rb.predFont = v
         SaveAndRebuild()
     end, true, true)
-    AddWidget(predFontDropdown)
+    AddWidget(predFontDropdown, PredTextOn)
 
     local predFontSizeSlider = CreateSlider(content, "Font Size", 6, 24, 1, rb.predFontSize or rb.fontSize or 14, function(v)
         rb.predFontSize = v
         SaveAndRebuild()
     end)
-    AddWidget(predFontSizeSlider)
+    AddWidget(predFontSizeSlider, PredTextOn)
 
     local predFontFlagsDropdown = CreateDropdown(content, "Font Flags", FONT_FLAG_OPTIONS, rb.predFontFlags, function(v)
         rb.predFontFlags = v
         SaveAndRebuild()
     end)
-    AddWidget(predFontFlagsDropdown)
+    AddWidget(predFontFlagsDropdown, PredTextOn)
 
     local predColorSwatch = CreateColorSwatch(content, "Colour",
         rb.predTextColor and DeepCopy(rb.predTextColor) or {1, 1, 1, 1}, function(c)
         rb.predTextColor = {c[1], c[2], c[3], c[4] or 1}
         SaveAndRebuild()
     end)
-    AddWidget(predColorSwatch)
+    AddWidget(predColorSwatch, PredTextOn)
 
     local PRED_ANCHOR_TO = {
         {value = "valueText", text = "Current Value Text"},
@@ -1169,54 +1175,53 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
         rb.predTextRelFrame = v
         SaveAndRebuild()
     end)
-    AddWidget(predAnchorToDropdown)
+    AddWidget(predAnchorToDropdown, PredTextOn)
 
     local predRelPointDropdown = CreateDropdown(content, "Relative Point", ANCHOR_POINTS, rb.predTextRelPoint or "RIGHT", function(v)
         rb.predTextRelPoint = v
         SaveAndRebuild()
     end)
-    AddWidget(predRelPointDropdown)
+    AddWidget(predRelPointDropdown, PredTextOn)
 
     local predAnchorDropdown = CreateDropdown(content, "Text Anchor", ANCHOR_POINTS, rb.predTextAnchor or "LEFT", function(v)
         rb.predTextAnchor = v
         SaveAndRebuild()
     end)
-    AddWidget(predAnchorDropdown)
+    AddWidget(predAnchorDropdown, PredTextOn)
 
     local predOffXSlider = CreateSlider(content, "Offset X", -50, 50, 1, rb.predTextOffsetX or 2, function(v)
         rb.predTextOffsetX = v
         SaveAndRebuild()
     end)
-    AddWidget(predOffXSlider)
+    AddWidget(predOffXSlider, PredTextOn)
 
     local predOffYSlider = CreateSlider(content, "Offset Y", -50, 50, 1, rb.predTextOffsetY or 0, function(v)
         rb.predTextOffsetY = v
         SaveAndRebuild()
     end)
-    AddWidget(predOffYSlider)
+    AddWidget(predOffYSlider, PredTextOn)
 
-    AddSpacer(10)
-    AddHeader("Tick Marks")
-    AddDescription("Vertical markers at specific power values, IE 35 for Kill Command cost.")
+    AddSpacer(10, On)
+    AddHeader("Tick Marks", On)
+    AddDescription("Vertical markers at specific power values, IE 35 for Kill Command cost.", On)
 
     local tickWidthSlider = CreateSlider(content, "Tick Width (px)", 1, 4, 1, rb.tickWidth or 1, function(v)
         rb.tickWidth = v
         SaveAndRebuild()
     end)
-    AddWidget(tickWidthSlider)
+    AddWidget(tickWidthSlider, On)
 
     local defaultTickSwatch = CreateColorSwatch(content, "Default Tick Colour",
         rb.tickColor and DeepCopy(rb.tickColor) or {1, 1, 1, 0.8}, function(c)
         rb.tickColor = {c[1], c[2], c[3], c[4]}
         SaveAndRebuild()
     end)
-    AddWidget(defaultTickSwatch)
+    AddWidget(defaultTickSwatch, On)
 
     rb.tickMarks = rb.tickMarks or {}
 
     local addFrame = CreateFrame("Frame", nil, content)
     addFrame:SetSize(300, 28)
-    addFrame:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -yOff)
 
     local addValueBox = CreateFrame("EditBox", nil, addFrame, "InputBoxTemplate")
     addValueBox:SetSize(55, 20)
@@ -1230,13 +1235,11 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
     addBtn:SetPoint("LEFT", addValueBox, "RIGHT", 6, 0)
     addBtn:SetText("Add")
 
-    addFrame:Show()
-    yOff = yOff + 32
+    rbFlow.Add(addFrame, On, 4)
 
     local tickListArea = CreateFrame("Frame", nil, content)
     tickListArea:SetSize(500, 1)
-    tickListArea:SetPoint("TOPLEFT", content, "TOPLEFT", 10, -yOff)
-    local tickListYStart = yOff
+    rbFlow.Add(tickListArea, On, 6)
 
     local tickWidgets = {}
 
@@ -1319,8 +1322,7 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
             ly = ly + 24
         end
         tickListArea:SetHeight(math.max(ly, 1))
-        yOff = tickListYStart + math.max(ly, 1) + 6
-        content:SetHeight(yOff + 20)
+        rbFlow.Relayout()
     end
 
     addBtn:SetScript("OnClick", function()
@@ -1346,7 +1348,7 @@ function ns.BuildResourceBarTab(contentArea, tabFrames, helpers)
     end
 
     -- Restored through a pcall. Every setter in this tab is gated on this flag, so a
-    -- throw used to leave it stuck true and the whole tab read only until a reload.
+    -- throw left uncaught would keep it true and the whole tab read only until a reload.
     local function RefreshResourceTabInner()
         rb = CONFIG.resourceBar or {}
         enableCB:SetChecked(rb.enabled or false)

@@ -2,7 +2,6 @@
 
 -- A StatusBar ranged (X - 1, X) and fed the stack count is empty below X and full at
 -- X or more. Clips anchored to its fill edge show or hide what they hold.
--- READ docs/stack-gate-plan.md before editing this file.
 
 local ns = EventHorizon_Infall
 local CONFIG = ns.CONFIG
@@ -438,6 +437,7 @@ local function TotemFields(f) return f.auraInstanceID, f.totemData end
 local function RouteUngated(e)
     if not e then return false end
     if e.timerDurObj or e.glowLane then return true end
+    if e.namedPermanent then return e.namedCdID == nil end
     local f = e.frame
     if not f then return true end
     local ok, iid, td = pcall(TotemFields, f)
@@ -448,15 +448,19 @@ local function FrameCdID(f) return f.cooldownID end
 
 local function FeedLane(s, e)
     local f = e and e.frame
+    local namedCdID = e and e.namedPermanent and e.namedCdID or nil
     local count = 0
-    if f then
+    if namedCdID then
+        local c = AC.ApplicationsByCooldownName and AC.ApplicationsByCooldownName(namedCdID)
+        if c ~= nil then count = c end
+    elseif f then
         local c = AC.ReadApplications(f)
         if c ~= nil then count = c end
     end
     Feed(s.pair.ind, count)
     s.count = count
-    local cdID
-    if f then
+    local cdID = namedCdID
+    if f and not cdID then
         local ok, id = pcall(FrameCdID, f)
         if ok and id ~= nil and not issecret(id) then cdID = id end
     end

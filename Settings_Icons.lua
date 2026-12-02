@@ -118,7 +118,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
     local tab = CreateFrame("Frame", nil, contentArea)
     tab:SetAllPoints()
     tab:Hide()
-    tabFrames[7] = tab
+    tabFrames[ns.SettingsTabIndex("Icons")] = tab
 
     local refreshAll
     local SelectSub
@@ -258,13 +258,21 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
         -- One builder for the general panel and every accordion. scopeFn returns nil for
         -- the general settings, or the entry being overridden.
     local function BuildStateGroup(parent, startY, scopeFn, width)
-        local checks, sliders, y = {}, {}, startY
+        local checks, sliders, rows = {}, {}, {}
+        local flow, all = ns.NewSettingsFlow(parent), false
+        flow.Spacer(startY)
 
         for _, row in ipairs(STATE_ROWS) do
             local f = CreateFrame("Frame", nil, parent)
             f:SetSize(width, 24)
-            f:SetPoint("TOPLEFT", parent, "TOPLEFT", 12, -y)
-            y = y + 24
+            flow.Add(f, nil, 0, 12)
+            local rowKey = row.key
+            -- Show is the row's master: the rest of the row and its opacity hide while it is off.
+            local function RowOn()
+                return all or StateValue(rowKey, "show", scopeFn()) ~= false
+            end
+            local deps = {}
+            rows[#rows + 1] = { on = RowOn, deps = deps }
 
             local labelBtn = CreateFrame("Frame", nil, f)
             labelBtn:SetSize(104, 24)
@@ -310,7 +318,9 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
                     else
                         SetStateValue(row.key, field, checked, scopeFn())
                     end
+                    if field == "show" then flow.Relayout() end
                 end)
+                if field ~= "show" then deps[#deps + 1] = holder end
                 if OPT_HELP[field] then
                     cb:SetScript("OnEnter", function(self)
                         GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
@@ -324,14 +334,23 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
                 last = holder
             end
 
-            local key = row.key
             local sl = CreateSlider(parent, "Opacity", 0, 100, 5, 100, function(v)
-                SetStateValue(key, "opacity", v / 100, scopeFn())
+                SetStateValue(rowKey, "opacity", v / 100, scopeFn())
             end)
-            sl:SetPoint("TOPLEFT", parent, "TOPLEFT", 28, -y)
-            y = y + 48
-            sliders[#sliders + 1] = { sl = sl, key = key }
+            flow.Add(sl, RowOn, 48 - (sl:GetHeight() or 50), 28)
+            sliders[#sliders + 1] = { sl = sl, key = rowKey }
         end
+
+        flow.after = function(y)
+            for _, r in ipairs(rows) do
+                local on = r.on()
+                for _, h in ipairs(r.deps) do h:SetShown(on) end
+            end
+            parent:SetHeight(y + 10)
+        end
+        all = true
+        local y = flow.Relayout()
+        all = false
 
         local function ReloadInner()
             for _, e in ipairs(checks) do
@@ -345,6 +364,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
             for _, e in ipairs(sliders) do
                 e.sl:SetValue(math.floor((StateValue(e.key, "opacity", scopeFn()) or 1) * 100 + 0.5))
             end
+            flow.Relayout()
         end
 
         local function Reload() Repopulate(ReloadInner) end
@@ -417,7 +437,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
 
         local function Reload() Repopulate(ReloadInner) end
 
-        return y, Reload
+        return y, Reload, widgets
     end
 
     -- States, Text and Colours behind one strip, identical in the general panel and in
@@ -448,7 +468,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
         for i, def in ipairs(PAGES) do
             local b = CreateFrame("Button", nil, strip, "PanelTabButtonTemplate")
             b:SetText(def[2])
-            PanelTemplates_TabResize(b, 8)
+            ns.StyleTab(b)
             b:SetID(i)
             if i == 1 then b:SetPoint("BOTTOMLEFT", 0, 0)
             else b:SetPoint("LEFT", buttons[i - 1], "RIGHT", -8, 0) end
@@ -525,9 +545,11 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
             local page = pages.count
             local y = 12
 
+            local CountReveal
             local showCB = CreateCheckbox(page, "Show the count", nil,
                 true, function(v)
                     SetStateValue("count", "show", v, scopeFn())
+                    CountReveal()
                 end,
                 "Charges for an ability that has them, otherwise the stack count of a running paired buff.")
             showCB:SetPoint("TOPLEFT", page, "TOPLEFT", 12, -y)
@@ -546,15 +568,24 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
             rule:SetHeight(1)
             rule:SetPoint("TOPLEFT", page, "TOPLEFT", 14, -y)
             rule:SetPoint("TOPRIGHT", page, "TOPRIGHT", -14, -y)
+            local offEnd = y
             y = y + 12
 
-            local cEnd, cReload = BuildTextGroup(page, y, scopeFn,
+            local cEnd, cReload, cWidgets = BuildTextGroup(page, y, scopeFn,
                 function() return "count" end, width - 40)
             cEnd = cEnd + 10
             page:SetHeight(cEnd)
+            -- The text controls are the page's tail, so hiding them leaves no gap.
+            CountReveal = function()
+                local on = StateValue("count", "show", scopeFn()) ~= false
+                rule:SetShown(on)
+                for _, w in pairs(cWidgets) do w:SetShown(on) end
+                page:SetHeight(on and cEnd or offEnd)
+            end
             reloads.count = function()
                 showCB:SetChecked(StateValue("count", "show", scopeFn()) ~= false)
                 cReload()
+                CountReveal()
             end
             maxY = math.max(maxY, cEnd)
         end
@@ -631,9 +662,11 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
     instrText:SetSpacing(2)
     instrText:SetText("A row of icons beside the timeline, for cooldowns you would rather see as icons than bars.")
 
+    local RevealStrip
     local enableCB = CreateCheckbox(instrBlock, "Enable Icon Strip", nil,
         CONFIG.iconsEnabled or false, function(v)
             CONFIG.iconsEnabled = v
+            RevealStrip()
             if ns.RefreshIcons then ns.RefreshIcons() end
             if ns.SaveCurrentProfile then ns.SaveCurrentProfile() end
         end)
@@ -662,14 +695,19 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
     sideLabel:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", 4, -2)
     sideLabel:SetText("Active strip:")
 
+    local offNote = instrBlock:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    offNote:SetPoint("TOPLEFT", enableCB, "BOTTOMLEFT", 4, -2)
+    offNote:SetText("Turn it on to pick the icons, place the strip and set its look.")
+
     -- Height follows the content. Text measures in PIXELS, so UI scale and resolution
-    -- move the wrap point and a fixed height ran the sentence into the checkbox.
+    -- move the wrap point, and a fixed height would run the sentence into the checkbox.
     local lastIW, lastIH
     local function LayoutIconsInstr()
         local w = math.floor((instrBlock:GetWidth() or 0) + 0.5)
         local th = math.ceil(instrText:GetStringHeight() or 0)
         if th <= 0 then return end
-        local want = 10 + th + 6 + (enableCB:GetHeight() or 36) + 2 + 24 + 10
+        local tail = CONFIG.iconsEnabled and 24 or math.ceil(offNote:GetStringHeight() or 0)
+        local want = 10 + th + 6 + (enableCB:GetHeight() or 36) + 2 + tail + 10
         if w == lastIW and want == lastIH then return end
         lastIW, lastIH = w, want
         instrBlock:SetHeight(want)
@@ -703,7 +741,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
         local key, label = def[1], def[2]
         local b = CreateFrame("Button", nil, tab, "PanelTabButtonTemplate")
         b:SetText(label)
-        PanelTemplates_TabResize(b, 8)
+        ns.StyleTab(b)
         b:SetID(i)
         if i == 1 then
             b:SetPoint("TOPLEFT", instrBlock, "BOTTOMLEFT", 6, -2)
@@ -720,10 +758,28 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
         subFrames[key] = f
     end
 
+    local currentSub = "icons"
+
+    -- Everything below the switch configures the strip, so it shows only while the strip is on.
+    RevealStrip = function()
+        local on = CONFIG.iconsEnabled and true or false
+        cdmBtn:SetShown(on)
+        sideLabel:SetShown(on)
+        offNote:SetShown(not on)
+        for _, b in ipairs(sideButtons) do b:SetShown(on) end
+        for i, def in ipairs(SUBS) do
+            subButtons[i]:SetShown(on)
+            subFrames[def[1]]:SetShown(on and def[1] == currentSub)
+        end
+        lastIH = nil
+        LayoutIconsInstr()
+    end
+
     SelectSub = function(key)
         if ns.CloseAllMenus then ns.CloseAllMenus() end
+        currentSub = key
         for i, def in ipairs(SUBS) do
-            subFrames[def[1]]:SetShown(def[1] == key)
+            subFrames[def[1]]:SetShown(def[1] == key and CONFIG.iconsEnabled and true or false)
             if def[1] == key then
                 PanelTemplates_SelectTab(subButtons[i])
             else
@@ -825,7 +881,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
     for i, name in ipairs(poolNames) do
         local t = CreateFrame("Button", nil, poolPanel, "PanelTabButtonTemplate")
         t:SetText(name)
-        PanelTemplates_TabResize(t, 8)
+        ns.StyleTab(t)
         t:SetID(i)
         if i == 1 then
             t:SetPoint("TOPLEFT", 4, -2)
@@ -1586,7 +1642,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
         end)
     gcdCB:SetPoint("TOPLEFT", lookBody, "TOPLEFT", 12, -ly)
     -- Measured, not assumed: this checkbox carries a description here and none in
-    -- the modal, so a fixed advance put the tab rule through its second line.
+    -- the modal, so a fixed advance would put the tab rule through its second line.
     ly = ly + (gcdCB:GetHeight() or 36) + 14
 
     local glowCB = CreateCheckbox(lookBody, "Show proc glow", nil,
@@ -1608,6 +1664,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
         local c = Container()
 
         enableCB:SetChecked(CONFIG.iconsEnabled or false)
+        RevealStrip()
         for _, def in ipairs(ANCHORS) do
             local value = def[1]
             local n = 0

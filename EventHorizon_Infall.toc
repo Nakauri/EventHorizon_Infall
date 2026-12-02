@@ -2,12 +2,15 @@
 ## Title: EventHorizon Infall
 ## Notes: Event Horizon for Midnight, cooldown timeline bars driven by CDM
 ## Author: Infall
-## Version: 1.4.6
+## Version: 1.5.1
 ## IconTexture: Interface\Icons\Spell_animamaw_orb
 ## SavedVariables: InfallDB
 
 Core.lua
+Build.lua
 Report.lua
+Reactive.lua
+Procs.lua
 Perf.lua
 AuraCompat.lua
 TierSets.lua
@@ -18,6 +21,7 @@ DotTicks.lua
 ChargePast.lua
 StackGate.lua
 PressMarks.lua
+Swing.lua
 Migrate121.lua
 
 ClassConfig\DeathKnight.lua

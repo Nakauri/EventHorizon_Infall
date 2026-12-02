@@ -128,15 +128,23 @@ local function BuildWindow()
 
     f.btnPrimary = MakeButton(f, "Open Cooldown Manager")
     f.btnPrimary.combatLocked = true
+    f.btnSettings = MakeButton(f, "Open EventHorizon")
     f.btnSecondary = MakeButton(f, "Close")
 
     f.note = f:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    f.note:SetPoint("BOTTOMLEFT", f, "BOTTOMLEFT", PAD, PAD - 2)
-    f.note:SetJustifyH("LEFT")
+    f.note:SetJustifyH("RIGHT")
     f.note:SetText("Available after combat.")
     f.note:Hide()
 
     f.btnPrimary:SetScript("OnClick", OpenCooldownManager)
+    f.btnSettings:SetScript("OnClick", function()
+        if InCombatLockdown() then
+            Say("Settings cannot be opened in combat.")
+            return
+        end
+        f:Hide()
+        if ns.OpenSettings then ns.OpenSettings() end
+    end)
     f.btnSecondary:SetScript("OnClick", function() f:Hide() end)
 
     f:Hide()
@@ -149,28 +157,34 @@ local function Layout(f)
 
     f.btnSecondary:ClearAllPoints()
     f.btnSecondary:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", -PAD, PAD - 8)
+    f.btnSettings:ClearAllPoints()
+    f.btnSettings:SetPoint("RIGHT", f.btnSecondary, "LEFT", -8, 0)
     f.btnPrimary:ClearAllPoints()
-    f.btnPrimary:SetPoint("RIGHT", f.btnSecondary, "LEFT", -8, 0)
+    f.btnPrimary:SetPoint("RIGHT", f.btnSettings, "LEFT", -8, 0)
+    -- Above the buttons, in room kept for it, so it never sits under one.
+    f.note:ClearAllPoints()
+    f.note:SetPoint("BOTTOMRIGHT", f.btnSecondary, "TOPRIGHT", 0, 6)
 
-    f:SetHeight(contentBottom + GAP + 24 + PAD)
+    f:SetHeight(contentBottom + GAP + 18 + 24 + PAD)
 end
 
 function M.ShowNote()
     win = win or BuildWindow()
     local list = M.FindAffected()
 
-    win.heading:SetText("Aura timing changed in 12.1")
+    local n = "|cffffd100%d.|r  "
+    win.heading:SetText("Setting up EventHorizon")
     win.body:SetText(
-        "Blizzard changed how addons read buff timers in 12.1.\n\n"
-        .. "Buffs in the Cooldown Manager's Tracked Bars section still show exact timing.\n\n"
-        .. "Buffs left in Tracked Buffs are estimated. EventHorizon has to see the buff "
-        .. "once outside combat to learn how long it lasts, then reuses that length. "
-        .. "The bar will not follow refreshes, and will not adjust for haste.\n\n"
-        .. "Moving them to Tracked Bars avoids all of that. Open the Cooldown Manager "
-        .. "below, pick the Buffs tab on the right, then drag your buffs from "
-        .. "Tracked Buffs into Tracked Bars."
+        "EventHorizon builds its bars from Blizzard's Cooldown Manager.\n\n"
+        .. n:format(1) .. "Put the abilities you want as bars in the Essential section.\n\n"
+        .. n:format(2) .. "On the Buffs tab, drag their buffs and DoTs from Tracked Buffs "
+        .. "into Tracked Bars. Bars there keep exact time. Anything left in Tracked Buffs "
+        .. "is estimated from its length outside combat, so it misses refreshes and haste.\n\n"
+        .. n:format(3) .. "In EventHorizon's Bars tab, pair each ability with its buff or DoT, "
+        .. "or let Pair Buffs Automatically in Toggles do it for you.\n\n"
+        .. "Type /ehz to open EventHorizon any time. This guide is the Setup Guide button on its Bars tab."
     )
-    win.list:SetText(#list > 0 and ("Currently estimated:\n" .. M.AffectedNames(list)) or "")
+    win.list:SetText(#list > 0 and ("Still estimated:\n" .. M.AffectedNames(list)) or "")
 
     Layout(win)
     SetActionsEnabled(not InCombatLockdown())
@@ -186,6 +200,7 @@ SetActionsEnabled = function(enabled)
     if win.btnPrimary.combatLocked then
         if enabled then win.btnPrimary:Enable() else win.btnPrimary:Disable() end
     end
+    if enabled then win.btnSettings:Enable() else win.btnSettings:Disable() end
     if win.note then win.note:SetShown(not enabled) end
 end
 

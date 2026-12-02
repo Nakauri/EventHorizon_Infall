@@ -7,7 +7,7 @@ This guide explains every setting you can change in Infall.
 
 Type `/ehz` (or `/infall setup`) or go to **Escape > Options > AddOns > EventHorizon Infall** to open the settings panel. From there you can change everything without editing files: bar layout, colours, fonts, toggles, buff pairings, cast pairings, stack tracking, and more. Changes are saved per character and per spec automatically.
 
-The settings panel has seven tabs:
+The settings panel has eight tabs, and nine on Forever, which adds Swing:
 
 - **Bars** shows all your Cooldown Manager abilities with visibility checkboxes, buff pairing, cast pairing, and stack tracking slots. Abilities with charges also show a "Show Charge" checkbox to toggle between split and single bar display. The bottom area has two pool tabs: "Buffs" shows CDM buffs and debuffs (for Buff and Stack slots), and "Casts" auto populates from your spellbook with casts and channels (for Cast slots). Click an icon in a pool, then click a slot on a row. Right click a paired slot to unpair. Each slot has a colour swatch for custom colours.
 - **Display** has sliders for bar width, height, spacing, padding, scale, timeline length, icon size, and more. Click any slider's number to type an exact value.
@@ -15,7 +15,11 @@ The settings panel has seven tabs:
 - **Toggles** has on/off switches for all features, plus Reload Bars and Reset Position buttons.
 - **Stacks** configures stack indicator pips, thin segmented strips that sit above or below the bar frame and fill as aura stacks increase. You can enable/disable them globally, set position, pip height, spacing, border, colours, glow at max stacks, and configure per-indicator colour zones and overflow stacks.
 - **Resource** configures the resource bar (focus, energy, mana, rage, etc) shown as a thin bar above or below the frame. Settings include position, height, gap, row order, colours, border, predictive power overlays (cost and gain), current value text, predictive value text, and tick marks at specific power values.
+- **Swing** (Forever only) holds the swing timer: its look, each hand's position, visibility and colour, and range colours. See Swing Timer below.
+- **Icons** sets up the icon strip: which abilities it shows, their size and layout, and how each state looks.
 - **Profiles** lets you save, load, and delete named profiles. Your settings are automatically saved per character and per spec, but named profiles let you share a setup across characters or keep backups. The Import / Export section at the bottom lets you export your active spec or all specs as a shareable string, and import strings from other characters of the same class.
+
+Options that belong to a switch stay hidden until you turn that switch on: the Cast Spark width and colour, Static Height's sliders, the stack pip appearance, the resource bar settings and the swing timer options. Turning a switch off keeps their values for next time.
 
 Most users will never need to edit files directly. The Settings GUI handles everything.
 
@@ -231,6 +235,52 @@ The now line is the vertical line that separates past from future (or sits at th
 - Width range is 1 to 6 pixels
 
 This lasts until reload. To make it permanent, add the settings to Core.lua.
+
+### Swing Timer (Forever only)
+
+Times each auto attack. Retail gives addons no swing event, so the Swing tab does not appear there. Off by default; turn it on in the Settings GUI (Swing tab, "Enable Swing Timer").
+
+- **Strip**: a thin bar per hand above or below the frame, outside the stack pips. It fills toward each hit and empties when the hit lands.
+- **Timeline Row**: a half height row per hand above or below the bars, labelled MH, OH and R. Marks slide to the now line and land on each hit; the last four hits trail into the past.
+- **Overlay**: a translucent bar on every cooldown row, drawn like the GCD bar, from the now line to the next hit and shrinking as it nears. Melee (pale blue) shows whichever of main hand and off hand lands first; ranged (pale orange) has its own. Nothing is added above or below the frame. Melee Overlay and Ranged Overlay colours show on the Swing tab only with this look. With Range Colours on, the ranged overlay takes the dead zone colour at the overlay's own transparency.
+- **Row Style** (Timeline Row look only): **Marks** shows each coming hit as a mark. **Bar** shows one bar from the now line to the next hit that shrinks as the hit nears, with the last four hits still trailing as faded marks.
+- **Compensate for Latency** shifts swings earlier by half your world latency (the one way trip of the swing message), up to a quarter of a second, so the timer lines up with the hit you see instead of the moment the server tells the addon. Off by default.
+- **Melee** shows the main hand, plus the off hand when one is equipped. **Ranged** covers bows, guns, crossbows, thrown weapons and wands. Each has its own Position (Top or Bottom) and Visibility setting.
+- A hand appears after its first swing of the session. An equipped weapon you never swing does not appear.
+- **Visibility: After First Swing** keeps the hand up from then on. **Only While Swinging** shows it while its swing runs. A timeline row hidden this way keeps its space with no marks.
+- **Show Only in Combat** hides it out of combat. It stays up while a swing is still running. A timeline row keeps its space while hidden.
+- **Mirror Off Hand** (Strip look only) fills the off hand strip from right to left.
+- **Range Colours** checks Auto Shot (hunters) or Shoot (wand users) against your target. Too close to shoot turns the ranged timer the dead zone colour; too far dims it by Out of Range Dim. With no target, or no answer from the game, colours stay normal.
+- **Melee Range Tint** also dims melee when the target is out of reach, using Heroic Strike, Sinister Strike or Raptor Strike. Other classes get no melee tint.
+
+Each hand has its own colour, set next to its options on the Swing tab or in the Swing Timer group on the Colours tab; both change the same setting. In Core.lua:
+
+```lua
+CONFIG.swingTimer = true          -- default: false
+CONFIG.swingStyle = "row"         -- "strip" (default), "row" or "overlay"
+CONFIG.swingMelee = true
+CONFIG.swingRanged = true
+CONFIG.swingCombatOnly = false
+CONFIG.swingMirrorOffHand = false
+CONFIG.swingStripHeight = 4       -- 2 to 20
+CONFIG.swingRowStyle = "marks"    -- "marks" (default) or "bar"
+CONFIG.swingLatencyComp = false   -- shift swings earlier by half the world latency
+CONFIG.swingMeleePos = "bottom"   -- "top" or "bottom"
+CONFIG.swingRangedPos = "bottom"
+CONFIG.swingMeleeMode = "seen"    -- "seen" (after first swing) or "swinging"
+CONFIG.swingRangedMode = "seen"
+CONFIG.swingMainColor = {0.9, 0.9, 0.9, 0.8}
+CONFIG.swingOffColor = {0.55, 0.75, 1, 0.8}
+CONFIG.swingRangedColor = {1, 0.75, 0.3, 0.8}
+CONFIG.swingBgColor = {0.08, 0.08, 0.08, 0.8}   -- strip background
+CONFIG.swingRowBgColor = {0, 0, 0, 0}            -- timeline row background, clear by default
+CONFIG.swingRangeColours = false
+CONFIG.swingMeleeRange = false
+CONFIG.swingRangeDim = 0.35                      -- 0.1 to 1, alpha when out of range
+CONFIG.swingDeadZoneColor = {1, 0.2, 0.2, 0.9}
+CONFIG.swingOverlayMeleeColor = {0.55, 0.75, 1, 0.15}   -- Overlay look, melee
+CONFIG.swingOverlayRangedColor = {1, 0.75, 0.3, 0.15}   -- Overlay look, ranged
+```
 
 ### Example: Making Everything Smaller
 

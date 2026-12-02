@@ -5,6 +5,9 @@
 -- Milliseconds, unhasted. Negative means the period scales with haste.
 -- One table per client; every Forever rank is its own row.
 
+-- Forever lengths set by combo points hold the MAX, with base and per point amounts beside;
+-- retail keeps the base.
+
 local ns = EventHorizon_Infall
 local issecret = issecretvalue or function() return false end
 
@@ -2341,6 +2344,7 @@ ns.TICK_PERIODS_FOREVER = {
     [2091] = 3000,          -- Rejuvenation
     [2120] = 2000,          -- Flamestrike
     [2121] = 2000,          -- Flamestrike
+    [2687] = 1000,          -- Bloodrage
     [2767] = 3000,          -- Shadow Word: Pain
     [2818] = 3000,          -- Deadly Poison
     [2819] = 3000,          -- Deadly Poison II
@@ -2412,10 +2416,16 @@ ns.TICK_PERIODS_FOREVER = {
     [8939] = 3000,          -- Regrowth
     [8940] = 3000,          -- Regrowth
     [8941] = 3000,          -- Regrowth
+    [9005] = 3000,          -- Pounce Bleed
+    [9007] = 3000,          -- Pounce Bleed
     [9492] = 2000,          -- Rip
     [9493] = 2000,          -- Rip
     [9750] = 3000,          -- Regrowth
     [9752] = 2000,          -- Rip
+    [9823] = 3000,          -- Pounce Bleed
+    [9824] = 3000,          -- Pounce Bleed
+    [9826] = 3000,          -- Pounce Bleed
+    [9827] = 3000,          -- Pounce Bleed
     [9833] = 3000,          -- Moonfire
     [9834] = 3000,          -- Moonfire
     [9835] = 3000,          -- Moonfire
@@ -2535,6 +2545,7 @@ ns.TICK_PERIODS_FOREVER = {
     [16412] = 2000,         -- Fireball
     [16413] = 1000,         -- Fireball
     [16415] = 2000,         -- Fireball
+    [16488] = 2000,         -- Blood Craze
     [16568] = 1000,         -- Mind Flay
     [16914] = 1000,         -- Hurricane
     [17140] = 2000,         -- Holy Fire
@@ -2618,6 +2629,7 @@ ns.TICK_PERIODS_FOREVER = {
     [22802] = 1000,         -- Choking Spores
     [22822] = 1000,         -- Starshards
     [22823] = 1000,         -- Starshards
+    [22842] = 1000,         -- Frenzied Regeneration
     [22908] = 1000,         -- Volley
     [22919] = 1000,         -- Mind Flay
     [23402] = 1000,         -- Corrupted Healing
@@ -2752,9 +2764,11 @@ ns.TICK_PERIODS_FOREVER = {
     [426325] = 2000,        -- Shadowflame
     [426972] = 6000,        -- Vigilance
     [427717] = 3000,        -- Unstable Affliction
+    [428708] = 1000,        -- Frenzied Regeneration
     [428741] = 6000,        -- Molten Armor
     [429820] = 2000,        -- Starfall
     [429823] = 3000,        -- Moonfire
+    [430139] = 1000,        -- Arcane Charge
     [431681] = 1000,        -- Void Zone
     [433255] = 1000,        -- Shamanistic Rage
     [434312] = 3000,        -- Deadly Poison
@@ -2800,6 +2814,7 @@ ns.TICK_PERIODS_FOREVER = {
     [462730] = 3000,        -- Garrote
     [467079] = 200,         -- Force of Nature
     [467588] = 3000,        -- Healing Echoes
+    [469433] = 2000,        -- Poison Bolt
     [474204] = 1000,        -- Mind Flay
     [474268] = 1000,        -- Mind Flay
     [1213450] = 3000,       -- Corruption
@@ -2835,6 +2850,7 @@ ns.TICK_PERIODS_FOREVER = {
     [1242971] = 3000,       -- Unstable Affliction
     [1242972] = 3000,       -- Unstable Affliction
     [1253568] = 3000,       -- Tranquility
+    [1260270] = 1200,       -- Rapid Regeneration
     [1265038] = 3000,       -- Tendon Rip
     [1265039] = 3000,       -- Tendon Rip
     [1265040] = 3000,       -- Tendon Rip
@@ -2862,6 +2878,7 @@ ns.TICK_PERIODS_FOREVER = {
     [1277459] = 3000,       -- Contingency Plan
     [1277460] = 3000,       -- Contingency Plan
     [1289450] = 3000,       -- Renew
+    [1294208] = 1000,       -- Slow Poison
     [1299332] = 3000,       -- Lacerate
     [1299850] = 2000,       -- Fireball
     [1308651] = 1000,       -- Chill
@@ -2874,6 +2891,9 @@ ns.TICK_PERIODS_FOREVER = {
     [1325756] = 6000,       -- Death Mark
     [1325757] = 6000,       -- Death Mark
     [1325758] = 6000,       -- Death Mark
+    [1328548] = 1500,       -- Oath of Light
+    [1328616] = 3000,       -- Lacerate
+    [1328617] = 3000,       -- Lacerate
 }
 
 ns.TICK_DURATIONS_FOREVER = {
@@ -2912,13 +2932,14 @@ ns.TICK_DURATIONS_FOREVER = {
     [1822] = 9000,
     [1823] = 9000,
     [1824] = 9000,
-    [1943] = 6000,
+    [1943] = 16000,
     [1949] = 15000,
     [1978] = 15000,
     [2090] = 12000,
     [2091] = 12000,
     [2120] = 8000,
     [2121] = 8000,
+    [2687] = 10000,
     [2767] = 18000,
     [2818] = 12000,
     [2819] = 12000,
@@ -2974,8 +2995,8 @@ ns.TICK_DURATIONS_FOREVER = {
     [8631] = 18000,
     [8632] = 18000,
     [8633] = 18000,
-    [8639] = 6000,
-    [8640] = 6000,
+    [8639] = 16000,
+    [8640] = 16000,
     [8910] = 12000,
     [8918] = 10000,
     [8921] = 9000,
@@ -2990,10 +3011,16 @@ ns.TICK_DURATIONS_FOREVER = {
     [8939] = 21000,
     [8940] = 21000,
     [8941] = 21000,
+    [9005] = 18000,
+    [9007] = 18000,
     [9492] = 12000,
     [9493] = 12000,
     [9750] = 21000,
     [9752] = 12000,
+    [9823] = 18000,
+    [9824] = 18000,
+    [9826] = 18000,
+    [9827] = 18000,
     [9833] = 12000,
     [9834] = 12000,
     [9835] = 12000,
@@ -3030,9 +3057,9 @@ ns.TICK_DURATIONS_FOREVER = {
     [10927] = 15000,
     [10928] = 15000,
     [10929] = 15000,
-    [11273] = 6000,
-    [11274] = 6000,
-    [11275] = 6000,
+    [11273] = 16000,
+    [11274] = 16000,
+    [11275] = 16000,
     [11289] = 18000,
     [11290] = 18000,
     [11353] = 12000,
@@ -3092,7 +3119,7 @@ ns.TICK_DURATIONS_FOREVER = {
     [14315] = 20000,
     [14795] = 12000,
     [14874] = 10000,
-    [14903] = 2000,
+    [14903] = 22000,
     [14914] = 10000,
     [15229] = 15000,
     [15261] = 10000,
@@ -3113,6 +3140,7 @@ ns.TICK_DURATIONS_FOREVER = {
     [16412] = 6000,
     [16413] = 7000,
     [16415] = 8000,
+    [16488] = 6000,
     [16568] = 3000,
     [16914] = 10000,
     [17140] = 8000,
@@ -3196,6 +3224,7 @@ ns.TICK_DURATIONS_FOREVER = {
     [22802] = 10000,
     [22822] = 6000,
     [22823] = 6000,
+    [22842] = 10000,
     [22908] = 6000,
     [22919] = 3000,
     [23402] = 30000,
@@ -3277,7 +3306,7 @@ ns.TICK_DURATIONS_FOREVER = {
     [408124] = 7000,
     [408521] = 15000,
     [408696] = 1800000,
-    [412096] = 2000,
+    [412096] = 12000,
     [412510] = 3000,
     [412526] = 10000,
     [412538] = 4000,
@@ -3330,9 +3359,11 @@ ns.TICK_DURATIONS_FOREVER = {
     [426325] = 8000,
     [426972] = 1800000,
     [427717] = 18000,
+    [428708] = 10000,
     [428741] = 1800000,
     [429820] = 10000,
     [429823] = 12000,
+    [430139] = 1800000,
     [431681] = 10000,
     [433255] = 15000,
     [434312] = 12000,
@@ -3378,6 +3409,7 @@ ns.TICK_DURATIONS_FOREVER = {
     [462730] = 18000,
     [467079] = 15000,
     [467588] = 15000,
+    [469433] = 6000,
     [474204] = 5000,
     [474268] = 5000,
     [1213450] = 24000,
@@ -3413,6 +3445,7 @@ ns.TICK_DURATIONS_FOREVER = {
     [1242971] = 18000,
     [1242972] = 18000,
     [1253568] = 15000,
+    [1260270] = 6000,
     [1265038] = 9000,
     [1265039] = 9000,
     [1265040] = 9000,
@@ -3440,6 +3473,7 @@ ns.TICK_DURATIONS_FOREVER = {
     [1277459] = 15000,
     [1277460] = 15000,
     [1289450] = 15000,
+    [1294208] = 5000,
     [1299332] = 21000,
     [1299850] = 6000,
     [1308651] = -20000,
@@ -3452,10 +3486,745 @@ ns.TICK_DURATIONS_FOREVER = {
     [1325756] = 6000,
     [1325757] = 6000,
     [1325758] = 6000,
+    [1328548] = 300000,
+    [1328616] = 15000,
+    [1328617] = 15000,
+}
+
+ns.TICK_DURATION_SCALES_FOREVER = {
+    [1943] = true,          -- Rupture
+    [8639] = true,          -- Rupture
+    [8640] = true,          -- Rupture
+    [11273] = true,         -- Rupture
+    [11274] = true,         -- Rupture
+    [11275] = true,         -- Rupture
+    [14903] = true,         -- Rupture
+    [412096] = true,        -- Crimson Tempest
+}
+
+ns.TICK_DURATION_BASE_FOREVER = {
+    [1943] = 6000,
+    [8639] = 6000,
+    [8640] = 6000,
+    [11273] = 6000,
+    [11274] = 6000,
+    [11275] = 6000,
+    [14903] = 2000,
+    [412096] = 2000,
+}
+
+ns.TICK_DURATION_PERCP_FOREVER = {
+    [1943] = 2000,
+    [8639] = 2000,
+    [8640] = 2000,
+    [11273] = 2000,
+    [11274] = 2000,
+    [11275] = 2000,
+    [14903] = 4000,
+    [412096] = 2000,
+}
+
+ns.TICK_LENGTH_MODS_FOREVER = {
+    [139] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [589] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [594] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [703] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [774] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [970] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [992] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [1058] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [1079] = {  -- Rip
+        436895, 0, 0, 0, 1, 4000,  -- S03 - Tuning and Overrides Passive - Druid (tuning)
+        446212, 0, 0, 0, 1, 2000,  -- Improved Rip (gear)
+    },
+    [1430] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [1822] = {  -- Rake
+        467207, 0, 0, 0, 1, 6000,  -- S03 - Item - T2- Druid - Feral 2P Bonus (gear)
+    },
+    [1823] = {  -- Rake
+        467207, 0, 0, 0, 1, 6000,  -- S03 - Item - T2- Druid - Feral 2P Bonus (gear)
+    },
+    [1824] = {  -- Rake
+        467207, 0, 0, 0, 1, 6000,  -- S03 - Item - T2- Druid - Feral 2P Bonus (gear)
+    },
+    [1943] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [1978] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [2090] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [2091] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [2767] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [3627] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [5570] = {  -- Insect Swarm
+        447296, 0, 0, 0, 1, 12000,  -- Idol of the Swarm (gear)
+        1223083, 104804, 129464, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1291061, 0, 0, 0, 1, 2000,  -- Increased Insect Swarm Duration (gear)
+        1301242, 0, 0, 0, 1, 3000,  -- 1.60.0 - Item - Tier 1 - Druid - Balance 5P Bonus - Insect Swarm (gear)
+    },
+    [6074] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [6075] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [6076] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [6077] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [6078] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [8050] = {  -- Flame Shock
+        16038, 104770, 129430, 3, 1, 9000,  -- Call of Flame (talent) rank 3
+        16038, 104770, 129430, 2, 1, 6000,  -- Call of Flame (talent) rank 2
+        16038, 104770, 129430, 1, 1, 3000,  -- Call of Flame (talent) rank 1
+        16038, 104720, 129380, 0, 1, 9000,  -- Call of Flame (talent)
+        415231, 0, 0, 0, 1, 6000,  -- Burn (rune)
+        1291077, 0, 0, 0, 1, 3000,  -- Increased Flame Shock Duration (gear)
+    },
+    [8052] = {  -- Flame Shock
+        16038, 104770, 129430, 3, 1, 9000,  -- Call of Flame (talent) rank 3
+        16038, 104770, 129430, 2, 1, 6000,  -- Call of Flame (talent) rank 2
+        16038, 104770, 129430, 1, 1, 3000,  -- Call of Flame (talent) rank 1
+        16038, 104720, 129380, 0, 1, 9000,  -- Call of Flame (talent)
+        415231, 0, 0, 0, 1, 6000,  -- Burn (rune)
+        1291077, 0, 0, 0, 1, 3000,  -- Increased Flame Shock Duration (gear)
+    },
+    [8053] = {  -- Flame Shock
+        16038, 104770, 129430, 3, 1, 9000,  -- Call of Flame (talent) rank 3
+        16038, 104770, 129430, 2, 1, 6000,  -- Call of Flame (talent) rank 2
+        16038, 104770, 129430, 1, 1, 3000,  -- Call of Flame (talent) rank 1
+        16038, 104720, 129380, 0, 1, 9000,  -- Call of Flame (talent)
+        415231, 0, 0, 0, 1, 6000,  -- Burn (rune)
+        1291077, 0, 0, 0, 1, 3000,  -- Increased Flame Shock Duration (gear)
+    },
+    [8631] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [8632] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [8633] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [8639] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [8640] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [8910] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [8921] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [8924] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [8925] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [8926] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [8927] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [8928] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [8929] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [8936] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [8938] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [8939] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [8940] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [8941] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [9492] = {  -- Rip
+        436895, 0, 0, 0, 1, 4000,  -- S03 - Tuning and Overrides Passive - Druid (tuning)
+        446212, 0, 0, 0, 1, 2000,  -- Improved Rip (gear)
+    },
+    [9493] = {  -- Rip
+        436895, 0, 0, 0, 1, 4000,  -- S03 - Tuning and Overrides Passive - Druid (tuning)
+        446212, 0, 0, 0, 1, 2000,  -- Improved Rip (gear)
+    },
+    [9750] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [9752] = {  -- Rip
+        436895, 0, 0, 0, 1, 4000,  -- S03 - Tuning and Overrides Passive - Druid (tuning)
+        446212, 0, 0, 0, 1, 2000,  -- Improved Rip (gear)
+    },
+    [9833] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [9834] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [9835] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [9839] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [9840] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [9841] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [9856] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [9857] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [9858] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [9894] = {  -- Rip
+        436895, 0, 0, 0, 1, 4000,  -- S03 - Tuning and Overrides Passive - Druid (tuning)
+        446212, 0, 0, 0, 1, 2000,  -- Improved Rip (gear)
+    },
+    [9896] = {  -- Rip
+        436895, 0, 0, 0, 1, 4000,  -- S03 - Tuning and Overrides Passive - Druid (tuning)
+        446212, 0, 0, 0, 1, 2000,  -- Improved Rip (gear)
+    },
+    [9904] = {  -- Rake
+        467207, 0, 0, 0, 1, 6000,  -- S03 - Item - T2- Druid - Feral 2P Bonus (gear)
+    },
+    [10447] = {  -- Flame Shock
+        16038, 104770, 129430, 3, 1, 9000,  -- Call of Flame (talent) rank 3
+        16038, 104770, 129430, 2, 1, 6000,  -- Call of Flame (talent) rank 2
+        16038, 104770, 129430, 1, 1, 3000,  -- Call of Flame (talent) rank 1
+        16038, 104720, 129380, 0, 1, 9000,  -- Call of Flame (talent)
+        415231, 0, 0, 0, 1, 6000,  -- Burn (rune)
+        1291077, 0, 0, 0, 1, 3000,  -- Increased Flame Shock Duration (gear)
+    },
+    [10448] = {  -- Flame Shock
+        16038, 104770, 129430, 3, 1, 9000,  -- Call of Flame (talent) rank 3
+        16038, 104770, 129430, 2, 1, 6000,  -- Call of Flame (talent) rank 2
+        16038, 104770, 129430, 1, 1, 3000,  -- Call of Flame (talent) rank 1
+        16038, 104720, 129380, 0, 1, 9000,  -- Call of Flame (talent)
+        415231, 0, 0, 0, 1, 6000,  -- Burn (rune)
+        1291077, 0, 0, 0, 1, 3000,  -- Increased Flame Shock Duration (gear)
+    },
+    [10892] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [10893] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [10894] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [10927] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [10928] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [10929] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [11273] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [11274] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [11275] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [11289] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [11290] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [13549] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [13550] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [13551] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [13552] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [13553] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [13554] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [13555] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [13797] = {  -- Immolation Trap
+        446374, 0, 0, 0, 2, -50,  -- S03 - Tuning and Overrides Passive - Hunter (tuning)
+    },
+    [14298] = {  -- Immolation Trap
+        446374, 0, 0, 0, 2, -50,  -- S03 - Tuning and Overrides Passive - Hunter (tuning)
+    },
+    [14299] = {  -- Immolation Trap
+        446374, 0, 0, 0, 2, -50,  -- S03 - Tuning and Overrides Passive - Hunter (tuning)
+    },
+    [14300] = {  -- Immolation Trap
+        446374, 0, 0, 0, 2, -50,  -- S03 - Tuning and Overrides Passive - Hunter (tuning)
+    },
+    [14301] = {  -- Immolation Trap
+        446374, 0, 0, 0, 2, -50,  -- S03 - Tuning and Overrides Passive - Hunter (tuning)
+    },
+    [14874] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [14903] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [15229] = {  -- Crystal Restore
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [15583] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+    [19742] = {  -- Blessing of Wisdom
+        24460, 0, 0, 0, 2, 10,  -- Improved Blessings (gear)
+        435984, 0, 0, 0, 2, 100,  -- Enhanced Blessings (class)
+    },
+    [19850] = {  -- Blessing of Wisdom
+        24460, 0, 0, 0, 2, 10,  -- Improved Blessings (gear)
+        435984, 0, 0, 0, 2, 100,  -- Enhanced Blessings (class)
+    },
+    [19852] = {  -- Blessing of Wisdom
+        24460, 0, 0, 0, 2, 10,  -- Improved Blessings (gear)
+        435984, 0, 0, 0, 2, 100,  -- Enhanced Blessings (class)
+    },
+    [19853] = {  -- Blessing of Wisdom
+        24460, 0, 0, 0, 2, 10,  -- Improved Blessings (gear)
+        435984, 0, 0, 0, 2, 100,  -- Enhanced Blessings (class)
+    },
+    [19854] = {  -- Blessing of Wisdom
+        24460, 0, 0, 0, 2, 10,  -- Improved Blessings (gear)
+        435984, 0, 0, 0, 2, 100,  -- Enhanced Blessings (class)
+    },
+    [20690] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [21669] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [24974] = {  -- Insect Swarm
+        447296, 0, 0, 0, 1, 12000,  -- Idol of the Swarm (gear)
+        1223083, 104804, 129464, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1291061, 0, 0, 0, 1, 2000,  -- Increased Insect Swarm Duration (gear)
+        1301242, 0, 0, 0, 1, 3000,  -- 1.60.0 - Item - Tier 1 - Druid - Balance 5P Bonus - Insect Swarm (gear)
+    },
+    [24975] = {  -- Insect Swarm
+        447296, 0, 0, 0, 1, 12000,  -- Idol of the Swarm (gear)
+        1223083, 104804, 129464, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1291061, 0, 0, 0, 1, 2000,  -- Increased Insect Swarm Duration (gear)
+        1301242, 0, 0, 0, 1, 3000,  -- 1.60.0 - Item - Tier 1 - Druid - Balance 5P Bonus - Insect Swarm (gear)
+    },
+    [24976] = {  -- Insect Swarm
+        447296, 0, 0, 0, 1, 12000,  -- Idol of the Swarm (gear)
+        1223083, 104804, 129464, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1291061, 0, 0, 0, 1, 2000,  -- Increased Insect Swarm Duration (gear)
+        1301242, 0, 0, 0, 1, 3000,  -- 1.60.0 - Item - Tier 1 - Druid - Balance 5P Bonus - Insect Swarm (gear)
+    },
+    [24977] = {  -- Insect Swarm
+        447296, 0, 0, 0, 1, 12000,  -- Idol of the Swarm (gear)
+        1223083, 104804, 129464, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 2000,  -- Nature's Splendor (talent)
+        1291061, 0, 0, 0, 1, 2000,  -- Increased Insect Swarm Duration (gear)
+        1301242, 0, 0, 0, 1, 3000,  -- 1.60.0 - Item - Tier 1 - Druid - Balance 5P Bonus - Insect Swarm (gear)
+    },
+    [25290] = {  -- Blessing of Wisdom
+        24460, 0, 0, 0, 2, 10,  -- Improved Blessings (gear)
+        435984, 0, 0, 0, 2, 100,  -- Enhanced Blessings (class)
+    },
+    [25295] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [25299] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [25315] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [25894] = {  -- Greater Blessing of Wisdom
+        24460, 0, 0, 0, 2, 10,  -- Improved Blessings (gear)
+    },
+    [25918] = {  -- Greater Blessing of Wisdom
+        24460, 0, 0, 0, 2, 10,  -- Improved Blessings (gear)
+    },
+    [27605] = {  -- Shadow Word: Pain
+        15275, 105830, 130559, 2, 1, 6000,  -- Improved Shadow Word: Pain (talent) rank 2
+        15275, 105830, 130559, 1, 1, 3000,  -- Improved Shadow Word: Pain (talent) rank 1
+    },
+    [27606] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [27813] = {  -- Blessed Recovery
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [29228] = {  -- Flame Shock
+        16038, 104770, 129430, 3, 1, 9000,  -- Call of Flame (talent) rank 3
+        16038, 104770, 129430, 2, 1, 6000,  -- Call of Flame (talent) rank 2
+        16038, 104770, 129430, 1, 1, 3000,  -- Call of Flame (talent) rank 1
+        16038, 104720, 129380, 0, 1, 9000,  -- Call of Flame (talent)
+        415231, 0, 0, 0, 1, 6000,  -- Burn (rune)
+        1291077, 0, 0, 0, 1, 3000,  -- Increased Flame Shock Duration (gear)
+    },
+    [400735] = {  -- Temporal Beacon
+        456404, 0, 0, 0, 2, 20,  -- S03 - Item - T1 - Mage - Healer 2P Bonus (gear)
+    },
+    [401502] = {  -- Frostfire Bolt
+        11175, 105776, 130505, 3, 2, 33,  -- Permafrost (talent) rank 3
+        11175, 105776, 130505, 2, 2, 22,  -- Permafrost (talent) rank 2
+        11175, 105776, 130505, 1, 2, 11,  -- Permafrost (talent) rank 1
+    },
+    [417057] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417058] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417059] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417060] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417061] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417062] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417063] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417064] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417065] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417066] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [417068] = {  -- Rejuvenation
+        21871, 0, 0, 0, 1, 3000,  -- Increased Rejuvenation Duration (gear)
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [425268] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425269] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425270] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425271] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425272] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425273] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425274] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425275] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425276] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425277] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [425728] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [425729] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [425730] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [425732] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [425733] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [425734] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [425735] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [425736] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [425737] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [429823] = {  -- Moonfire
+        1223083, 104804, 129464, 0, 1, 3000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 3000,  -- Nature's Splendor (talent)
+    },
+    [436937] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [436938] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [436939] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [436940] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [436942] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [436943] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [436944] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [436945] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [436946] = {  -- Regrowth
+        1223083, 104804, 129464, 0, 1, 6000,  -- Nature's Splendor (talent)
+        1223083, 104928, 129588, 0, 1, 6000,  -- Nature's Splendor (talent)
+    },
+    [462724] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [462726] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [462727] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [462728] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [462729] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [462730] = {  -- Garrote
+        1329256, 105718, 130447, 1, 1, 9000,  -- Blood Splatter (talent) rank 1
+    },
+    [1232979] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [1232980] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [1232981] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [1232982] = {  -- Serpent Sting
+        24467, 0, 0, 0, 1, 3000,  -- Improved Serpent Sting (gear)
+    },
+    [1236151] = {  -- Renew
+        26171, 0, 0, 0, 1, 3000,  -- Increased Renew Duration (gear)
+    },
+    [1237312] = {  -- Frostfire Bolt
+        11175, 105776, 130505, 3, 2, 33,  -- Permafrost (talent) rank 3
+        11175, 105776, 130505, 2, 2, 22,  -- Permafrost (talent) rank 2
+        11175, 105776, 130505, 1, 2, 11,  -- Permafrost (talent) rank 1
+    },
+    [1237313] = {  -- Frostfire Bolt
+        11175, 105776, 130505, 3, 2, 33,  -- Permafrost (talent) rank 3
+        11175, 105776, 130505, 2, 2, 22,  -- Permafrost (talent) rank 2
+        11175, 105776, 130505, 1, 2, 11,  -- Permafrost (talent) rank 1
+    },
+    [1271514] = {  -- Rupture
+        1329256, 105718, 130447, 1, 1, 6000,  -- Blood Splatter (talent) rank 1
+    },
+}
+
+ns.TICK_PERIOD_MODS_FOREVER = {
+    [1822] = {  -- Rake
+        1218476, 0, 0, 0, 1, -2000,  -- S03 - Item - Naxxramas - Druid - Feral 2P Bonus (gear)
+    },
+    [1823] = {  -- Rake
+        1218476, 0, 0, 0, 1, -2000,  -- S03 - Item - Naxxramas - Druid - Feral 2P Bonus (gear)
+    },
+    [1824] = {  -- Rake
+        1218476, 0, 0, 0, 1, -2000,  -- S03 - Item - Naxxramas - Druid - Feral 2P Bonus (gear)
+    },
+    [9904] = {  -- Rake
+        1218476, 0, 0, 0, 1, -2000,  -- S03 - Item - Naxxramas - Druid - Feral 2P Bonus (gear)
+    },
+    [400613] = {  -- Living Bomb
+        1226423, 0, 0, 0, 1, -2000,  -- S03 - Item - Scarlet Enclave - Mage - Damage 2P Bonus (gear)
+    },
+}
+
+-- Gear modifiers: groups of { pieces needed, item id, ... }; any group counts.
+ns.TICK_GEAR_FOREVER = {
+    [21871] = { { 8, 16897, 16898, 16899, 16900, 16901, 16902, 16903, 16904 } },
+    [24460] = { { 5, 19588, 19825, 19826, 19827, 19952 } },
+    [24467] = { { 5, 19621, 19831, 19832, 19833, 19953 } },
+    [26171] = { { 5, 21348, 21349, 21350, 21351, 21352 } },
+    [446212] = { { 1, 220606 } },
+    [447296] = { { 5, 221785 }, { 1, 228180 } },
+    [456404] = { { 2, 226563, 226564, 226565, 226566, 226567, 226568, 226569, 226570 } },
+    [467207] = { { 2, 231254, 231255, 231256, 231257, 231258, 231259, 231260, 231261 } },
+    [1218476] = { { 2, 236210, 236211, 236212, 236213, 236214, 236215, 236216, 236217, 236218 } },
+    [1226423] = { { 2, 240052, 240053, 240054, 240055, 240056, 240057, 240058, 240059 } },
+    [1291061] = { { 1, 272430 } },
+    [1291077] = { { 1, 272433 } },
+    [1301242] = { { 5, 280998, 280999, 281000, 281001, 281002, 281003 } },
 }
 
 local PERIODS = ns.IS_FOREVER and ns.TICK_PERIODS_FOREVER or ns.TICK_PERIODS
 local DURATIONS = ns.IS_FOREVER and ns.TICK_DURATIONS_FOREVER or ns.TICK_DURATIONS
+local SCALES = ns.IS_FOREVER and ns.TICK_DURATION_SCALES_FOREVER or {}
+local CP_BASE = ns.IS_FOREVER and ns.TICK_DURATION_BASE_FOREVER or {}
+local CP_PER = ns.IS_FOREVER and ns.TICK_DURATION_PERCP_FOREVER or {}
 
 -- Seconds the aura lasts and whether that scales with haste.
 function ns.TickDurationFor(spellID)
@@ -3464,6 +4233,22 @@ function ns.TickDurationFor(spellID)
     if not raw then return nil end
     if raw < 0 then return -raw / 1000, true end
     return raw / 1000, false
+end
+
+-- True when TickDurationFor is the maximum of a length set by combo points.
+function ns.TickDurationIsMax(spellID)
+    if spellID == nil or issecret(spellID) then return false end
+    return SCALES[spellID] == true
+end
+
+-- Seconds a combo point length lasts at cp points and whether that scales with haste;
+-- nil when the spell has no such length on this client.
+function ns.TickDurationForCP(spellID, cp)
+    if spellID == nil or issecret(spellID) or type(cp) ~= "number" then return nil end
+    local base, per = CP_BASE[spellID], CP_PER[spellID]
+    if not base or not per then return nil end
+    local raw = DURATIONS[spellID]
+    return (base + per * cp) / 1000, raw ~= nil and raw < 0
 end
 
 -- Seconds between ticks and whether that scales with haste.

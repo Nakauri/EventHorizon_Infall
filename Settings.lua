@@ -4,6 +4,13 @@ local ns = EventHorizon_Infall
 local CONFIG = ns.CONFIG
 local EH_Parent = ns.EH_Parent
 
+-- The "While glowing" tooltip line, one per client.
+local GLOW_LANE_TIP = ns.IS_FOREVER
+    and "On WoW Forever, Mongoose Bite, Revenge, Riposte and Counterattack show a bar counting down the time "
+        .. "left to press them. Overpower, Victory Rush and any time the addon cannot be sure of the time left, "
+        .. "only the icon glows. A proc glow shows a full bar while it lasts."
+    or "Full bar while this ability's glow is up, gone when it ends."
+
 InfallDB = InfallDB or {}
 InfallDB.profiles = InfallDB.profiles or {}
 InfallDB.namedProfiles = InfallDB.namedProfiles or {}
@@ -11,7 +18,7 @@ InfallDB.namedProfiles = InfallDB.namedProfiles or {}
 -- PROFILE HELPERS
 
 local TOGGLE_KEYS = {
-    "reactiveIcons", "desaturateOnCooldown", "redshift",
+    "reactiveIcons", "desaturateOnCooldown", "redshift", "hideFriendlyTarget",
     "pandemicPulse", "locked", "hideBlizzCastBar",
     "hideEssentialCD", "hideUtilityCD", "hideBuffIconCD", "hideBuffBarCD",
     "buffLayerAbove", "hideIcons", "clickthrough",
@@ -21,6 +28,8 @@ local TOGGLE_KEYS = {
     "iconsEnabled", "iconIgnoreGCD", "iconGlow", "iconQueued",
     "castSpark", "castSparkMatchCast",
     "queueSpark", "pressSpark", "pressSparkCastOnly", "dotTicks",
+    "swingTimer", "swingMelee", "swingRanged", "swingCombatOnly", "swingMirrorOffHand",
+    "swingRangeColours", "swingMeleeRange", "swingLatencyComp",
 }
 
 local DISPLAY_KEYS = {
@@ -38,6 +47,8 @@ local DISPLAY_KEYS = {
     "cdDurationTextSize",
     "cdDurationTextAnchor", "cdDurationTextRelPoint", "cdDurationTextOffsetX", "cdDurationTextOffsetY",
     "growDirection", "extrasHeight", "extrasPosition",
+    "swingStyle", "swingStripHeight", "swingRowStyle",
+    "swingMeleePos", "swingRangedPos", "swingMeleeMode", "swingRangedMode", "swingRangeDim",
 }
 
 local COLOR_KEYS = {
@@ -51,6 +62,8 @@ local COLOR_KEYS = {
     "cdDurationTextColor",
     "empowerStage1Color", "empowerStage2Color", "empowerStage3Color", "empowerStage4Color",
     "disintegrateChainColor",
+    "swingMainColor", "swingOffColor", "swingRangedColor", "swingBgColor", "swingRowBgColor",
+    "swingDeadZoneColor", "swingOverlayMeleeColor", "swingOverlayRangedColor",
 }
 
 local function DeepCopy(v)
@@ -188,9 +201,8 @@ StaticPopupDialogs["EVENTHORIZON_CUSTOM_BUFF_SECONDS"] = {
     timeout = 0,
     whileDead = true,
     hideOnEscape = true,
-    -- dialog:GetEditBox(), never dialog.editBox. The field is not there on this
-    -- client, so the old form handed back nil and the entered value was lost
-    -- with no error anywhere.
+    -- dialog:GetEditBox(), never dialog.editBox: the field is nil on this client and
+    -- a value read from it is lost with no error.
     OnShow = function(dialog, data)
         local eb = dialog:GetEditBox()
         if eb then
@@ -300,8 +312,7 @@ function ns.OpenCustomBuffMenu(anchor, cooldownID, slotIndex, onApplied)
                 if glowBtn and glowBtn.SetTooltip then
                     glowBtn:SetTooltip(function(tooltip)
                         GameTooltip_SetTitle(tooltip, "While glowing")
-                        GameTooltip_AddNormalLine(tooltip,
-                            "Full bar while this ability's glow is up, gone when it ends.")
+                        GameTooltip_AddNormalLine(tooltip, GLOW_LANE_TIP)
                     end)
                 end
             end
@@ -316,6 +327,8 @@ function ns.AutoPopulateSelfBuffMappings()
     -- Opt-in. A nil is a profile written before the toggle existed, and those
     -- must stay unpaired too, so this is never `~= false`.
     if not CONFIG.autoPairBuffs then return end
+    -- Writes only into a loaded profile. Before one loads, CONFIG holds the defaults.
+    if not ns.currentSpecKey then return end
     if not C_CooldownViewer or not C_CooldownViewer.GetCooldownViewerCategorySet then return end
     if not C_CooldownViewer.GetCooldownViewerCooldownInfo then return end
 
@@ -449,6 +462,7 @@ function ns.RepairSelfBuffPairingsAuto()
     -- Automatic only while the player asked for automatic pairing. Repointing a
     -- pairing made by hand is the same unrequested write as creating one.
     if not CONFIG.autoPairBuffs then return end
+    if not ns.currentSpecKey then return end
 
     -- Deliberately keeps no record of having run. It is idempotent, it never runs
     -- in combat, and a stored note that it had finished is what left pairings
@@ -855,6 +869,9 @@ function ns.ApplyProfile(profile)
     if ns.ApplyBackdrop then
         ns.ApplyBackdrop()
     end
+    if ns.Swing_Refresh then
+        ns.Swing_Refresh()
+    end
     if ns.ApplyLayoutToAllBars then
         ns.ApplyLayoutToAllBars()
     end
@@ -879,6 +896,12 @@ function ns.ApplyProfile(profile)
     if ns.RefreshStacksTab then
         ns.RefreshStacksTab()
     end
+    if ns.RefreshDisplayTab then
+        ns.RefreshDisplayTab()
+    end
+    if ns.RefreshSwingTab then
+        ns.RefreshSwingTab()
+    end
     if ns.RefreshResourceTab then
         ns.RefreshResourceTab()
     end
@@ -887,6 +910,12 @@ function ns.ApplyProfile(profile)
     end
     if ns.UpdateDurationTextSettings then
         ns.UpdateDurationTextSettings()
+    end
+    if ns.RelayoutSettings then
+        ns.RelayoutSettings()
+    end
+    if ns.visibilityApplied and ns.UpdateVisibility then
+        ns.UpdateVisibility()
     end
 end
 
@@ -898,6 +927,10 @@ function ns.SaveCurrentProfile()
     -- Warned once per unsaved run, not silently dropped: the caller sites all
     -- ignore the return, so the change is live on screen either way.
     if not specKey then
+        if ns.Report and ns.Report.Log and debugstack then
+            local where = (debugstack(2, 4, 0) or ""):gsub("Interface/AddOns/EventHorizon_Infall/", ""):gsub("%s+", " ")
+            ns.Report.Log("save before spec key from " .. where:sub(1, 240))
+        end
         if not ns._saveKeyWarned then
             ns._saveKeyWarned = true
             print("|cffff0000[Infall]|r Spec not resolved yet, that change was NOT saved. Change it again in a moment.")
@@ -1187,6 +1220,48 @@ local function CreateCheckbox(parent, label, description, default, onChange, too
     end
 
     return container
+end
+
+-- Every tab row sizes and lifts its tabs the way the main bar does: room around the
+-- label so the -8 overlap only meets the tab edges, and a hovered tab drawn on top.
+-- The template re-sizes a tab on every show, so the size is applied again after it.
+local function SizeTab(btn)
+    PanelTemplates_TabResize(btn, 8, nil, nil, nil, btn:GetFontString():GetStringWidth() + 40)
+end
+function ns.StyleTab(btn)
+    SizeTab(btn)
+    btn:HookScript("OnShow", SizeTab)
+    btn:HookScript("OnEnter", function(self)
+        self._restLevel = self:GetFrameLevel()
+        self:SetFrameLevel(self._restLevel + 4)
+    end)
+    btn:HookScript("OnLeave", function(self)
+        if self._restLevel then self:SetFrameLevel(self._restLevel) end
+    end)
+end
+
+-- One builder for both tabs that show it.
+function ns.CreateAlwaysShowCheck(parent)
+    return CreateCheckbox(parent, "Hide Bars Out of Combat (Redshift)",
+        "Hides the bars while you are out of combat with no target. Untick to keep them on screen all the time. The icon strip has its own Visibility settings on the Icons tab.",
+        CONFIG.redshift, function(v)
+        CONFIG.redshift = v
+        ns.SaveCurrentProfile()
+        if ns.UpdateVisibility then ns.UpdateVisibility() end
+        if ns.RefreshToggleBoxes then ns.RefreshToggleBoxes() end
+        ns.RelayoutSettings()
+    end)
+end
+
+function ns.CreateFriendlyHideCheck(parent)
+    return CreateCheckbox(parent, "Hide on Friendly Targets",
+        "Works with Redshift. Out of combat, a target you cannot attack counts as no target, so the bars hide when you click a party member or a friendly NPC. In combat the bars always stay.",
+        CONFIG.hideFriendlyTarget, function(v)
+        CONFIG.hideFriendlyTarget = v
+        ns.SaveCurrentProfile()
+        if ns.UpdateVisibility then ns.UpdateVisibility() end
+        if ns.RefreshToggleBoxes then ns.RefreshToggleBoxes() end
+    end)
 end
 
 local function CreateColorSwatch(parent, label, defaultColor, onChange)
@@ -1600,9 +1675,16 @@ end
 
 -- TAB SYSTEM
 
--- Index order is load bearing: tabFrames slots are assigned by number from three
--- files. Insert a name without moving those and two tabs share a slot.
+-- Every tab takes its slot from TabIndex by name, here and in ResourceBar and Settings_Icons.
 local TAB_NAMES = {"Bars", "Display", "Colours", "Toggles", "Stacks", "Resource", "Icons", "Profiles"}
+local function TabIndex(name)
+    for i, n in ipairs(TAB_NAMES) do
+        if n == name then return i end
+    end
+end
+ns.SettingsTabIndex = TabIndex
+-- Forever only: the swing timer gets its own tab after Resource.
+if ns.Swing_Refresh then table.insert(TAB_NAMES, TabIndex("Icons"), "Swing") end
 local tabFrames = {}
 local tabButtons = {}
 local currentTab = 1
@@ -1735,6 +1817,54 @@ local function CreateScrollableContent(parent)
     end)
 
     return scrollFrame, content
+end
+
+-- PROGRESSIVE REVEAL: a tab's controls in order, each with an optional predicate. Relayout
+-- shows the ones whose predicate holds, stacks them by measured height, sizes the content.
+local settingsFlows = {}
+local function NewFlow(content)
+    local flow, items = {}, {}
+    flow.items = items
+    -- text: a FontString, measured by its string height. pre: space above it.
+    function flow.Add(f, pred, gap, x, text, pre)
+        local it = { f = f, pred = pred, gap = gap or 6, x = x or 10, text = text, pre = pre }
+        items[#items + 1] = it
+        return it
+    end
+    function flow.Spacer(px, pred)
+        items[#items + 1] = { space = px, pred = pred }
+    end
+    function flow.Relayout()
+        local y = 0
+        for _, it in ipairs(items) do
+            local on = true
+            if it.pred then on = it.pred() and true or false end
+            if it.space then
+                if on then y = y + it.space end
+            elseif not on then
+                it.f:Hide()
+            else
+                y = y + (it.pre or 0)
+                it.f:ClearAllPoints()
+                it.f:SetPoint("TOPLEFT", content, "TOPLEFT", it.x, -y)
+                if it.pred then it.f:Show() end
+                it.y = y
+                local h = it.text and it.f:GetStringHeight() or it.f:GetHeight()
+                y = y + (h or 0) + it.gap
+            end
+        end
+        flow.bottom = y
+        if flow.after then flow.after(y) else content:SetHeight(y + 20) end
+        return y
+    end
+    settingsFlows[#settingsFlows + 1] = flow
+    return flow
+end
+ns.NewSettingsFlow = NewFlow
+
+-- Every tab re-places its controls; after a profile load the masters may have changed.
+function ns.RelayoutSettings()
+    for _, flow in ipairs(settingsFlows) do pcall(flow.Relayout) end
 end
 
 -- INLINE COLOUR PICKER (for per-slot buff colours)
@@ -1937,7 +2067,7 @@ local function AddBelowChoices(menu, mapData, onChanged)
     end
 end
 
--- Right click on a pairing slot's colour swatch. Proc only keeps its old place at the top.
+-- Right click on a pairing slot's colour swatch. Proc only sits at the top.
 function ns.OpenBuffSlotMenu(anchor, cooldownID, slotIndex, procDot, onChanged)
     local m = CONFIG.buffMappings and CONFIG.buffMappings[cooldownID]
     local mapData = m and m[slotIndex]
@@ -2603,7 +2733,7 @@ local function BuildColoursTab(contentArea, tabFrames)
     local coloursTab = CreateFrame("Frame", nil, contentArea)
     coloursTab:SetAllPoints()
     coloursTab:Hide()
-    tabFrames[3] = coloursTab
+    tabFrames[TabIndex("Colours")] = coloursTab
 
     local colourScroll, colourContent = CreateScrollableContent(coloursTab)
 
@@ -2749,6 +2879,31 @@ local function BuildColoursTab(contentArea, tabFrames)
         DebouncedApplyAndSave()
     end)
     AddColourWidget(linesColourSwatch)
+
+    -- Swing colours, Forever only. Keyed by CONFIG key.
+    local swingSwatches = {}
+    if ns.Swing_Refresh then
+        AddColourHeader("Swing Timer")
+        AddColourDescription("Colours for the swing timer strips, rows and overlays.")
+        for _, sw in ipairs({
+            { "swingMainColor", "Main Hand" },
+            { "swingOffColor", "Off Hand" },
+            { "swingRangedColor", "Ranged" },
+            { "swingBgColor", "Strip Background" },
+            { "swingRowBgColor", "Row Background" },
+            { "swingDeadZoneColor", "Dead Zone" },
+            { "swingOverlayMeleeColor", "Melee Overlay" },
+            { "swingOverlayRangedColor", "Ranged Overlay" },
+        }) do
+            local key = sw[1]
+            local swatch = CreateColorSwatch(colourContent, sw[2], DeepCopy(CONFIG[key]), function(c)
+                CONFIG[key] = c
+                DebouncedApplyAndSave(ns.Swing_Refresh)
+            end)
+            AddColourWidget(swatch)
+            swingSwatches[key] = swatch
+        end
+    end
 
     -- Icon State Colours
     AddColourHeader("Icon State Colours")
@@ -2985,6 +3140,9 @@ local function BuildColoursTab(contentArea, tabFrames)
         if CONFIG.pressLateColor then pressLateColourSwatch:SetColor(DeepCopy(CONFIG.pressLateColor)) end
         if CONFIG.iconQueuedColor then iconQueuedColourSwatch:SetColor(DeepCopy(CONFIG.iconQueuedColor)) end
         if CONFIG.dotTickColor then dotTickColourSwatch:SetColor(DeepCopy(CONFIG.dotTickColor)) end
+        for key, swatch in pairs(swingSwatches) do
+            if CONFIG[key] then swatch:SetColor(DeepCopy(CONFIG[key])) end
+        end
         if CONFIG.linesColor then linesColourSwatch:SetColor(DeepCopy(CONFIG.linesColor)) end
         if CONFIG.iconUsableColor then iconUsableColourSwatch:SetColor(DeepCopy(CONFIG.iconUsableColor)) end
         if CONFIG.iconNotEnoughManaColor then iconManaColourSwatch:SetColor(DeepCopy(CONFIG.iconNotEnoughManaColor)) end
@@ -3035,36 +3193,248 @@ ns.POWER_TYPE_INFO = {
 }
 local POWER_TYPE_INFO = ns.POWER_TYPE_INFO
 
+-- SWING TAB, Forever only
+
+-- The swing controls, not yet placed. Refreshing() is true while the tab writes values back.
+local function CreateSwingControls(content, Changed, Refreshing)
+    local swingCtl = {}
+    -- Position and Visibility dropdowns for one group, keyed by their CONFIG keys.
+    local function GroupDropdowns(posKey, modeKey, name)
+        swingCtl[posKey] = CreateDropdown(content, name .. " Position", {
+            { value = "bottom", text = "Bottom" },
+            { value = "top", text = "Top" },
+        }, CONFIG[posKey] == "top" and "top" or "bottom", function(v)
+            CONFIG[posKey] = v
+            Changed()
+        end)
+        swingCtl[modeKey] = CreateDropdown(content, name .. " Visibility", {
+            { value = "seen", text = "After First Swing" },
+            { value = "swinging", text = "Only While Swinging" },
+        }, CONFIG[modeKey] == "swinging" and "swinging" or "seen", function(v)
+            CONFIG[modeKey] = v
+            Changed()
+        end)
+    end
+    swingCtl.on = CreateCheckbox(content, "Enable Swing Timer",
+        "A strip, row or overlay for each hand that swings.",
+        CONFIG.swingTimer, function(v)
+        CONFIG.swingTimer = v
+        Changed()
+    end)
+    swingCtl.style = CreateDropdown(content, "Swing Timer Look", {
+        { value = "strip", text = "Strip" },
+        { value = "row", text = "Timeline Row" },
+        { value = "overlay", text = "Overlay" },
+    }, (CONFIG.swingStyle == "row" or CONFIG.swingStyle == "overlay") and CONFIG.swingStyle or "strip", function(v)
+        CONFIG.swingStyle = v
+        Changed()
+    end)
+    swingCtl.rowStyle = CreateDropdown(content, "Row Style", {
+        { value = "marks", text = "Marks" },
+        { value = "bar", text = "Bar" },
+    }, CONFIG.swingRowStyle == "bar" and "bar" or "marks", function(v)
+        CONFIG.swingRowStyle = v
+        Changed()
+    end)
+    swingCtl.height = CreateSlider(content, "Swing Strip Height", 2, 20, 1, CONFIG.swingStripHeight or 4, function(v)
+        if Refreshing() then return end
+        CONFIG.swingStripHeight = v
+        DebouncedApplyAndSave(function()
+            ns.Swing_Refresh()
+            if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
+        end)
+    end)
+    swingCtl.melee = CreateCheckbox(content, "Melee",
+        "Main hand, plus the off hand when one is equipped.",
+        CONFIG.swingMelee ~= false, function(v)
+        CONFIG.swingMelee = v
+        Changed()
+    end)
+    GroupDropdowns("swingMeleePos", "swingMeleeMode", "Melee")
+    swingCtl.mirror = CreateCheckbox(content, "Mirror Off Hand",
+        "Strip look only. The off hand strip fills from right to left.",
+        CONFIG.swingMirrorOffHand, function(v)
+        CONFIG.swingMirrorOffHand = v
+        Changed()
+    end)
+    swingCtl.ranged = CreateCheckbox(content, "Ranged",
+        "Bows, guns, crossbows, thrown weapons and wands.",
+        CONFIG.swingRanged ~= false, function(v)
+        CONFIG.swingRanged = v
+        Changed()
+    end)
+    GroupDropdowns("swingRangedPos", "swingRangedMode", "Ranged")
+    swingCtl.range = CreateCheckbox(content, "Range Colours",
+        "Ranged turns the dead zone colour when you are too close to shoot and dims when the target is too far.",
+        CONFIG.swingRangeColours, function(v)
+        CONFIG.swingRangeColours = v
+        Changed()
+    end)
+    swingCtl.dim = CreateSlider(content, "Out of Range Dim", 0.1, 1, 0.05, CONFIG.swingRangeDim or 0.35, function(v)
+        if Refreshing() then return end
+        CONFIG.swingRangeDim = v
+        DebouncedApplyAndSave(ns.Swing_Refresh)
+    end)
+    swingCtl.meleeRange = CreateCheckbox(content, "Melee Range Tint",
+        "With Range Colours on, melee dims when the target is out of reach. Warriors, rogues and hunters only.",
+        CONFIG.swingMeleeRange, function(v)
+        CONFIG.swingMeleeRange = v
+        Changed()
+    end)
+    swingCtl.combat = CreateCheckbox(content, "Show Only in Combat",
+        "Hides the swing timer out of combat. It stays up while a swing is still running.",
+        CONFIG.swingCombatOnly, function(v)
+        CONFIG.swingCombatOnly = v
+        Changed()
+    end)
+    swingCtl.latency = CreateCheckbox(content, "Compensate for Latency",
+        "Shifts swings earlier by half your world latency, the time the swing message takes to reach you.",
+        CONFIG.swingLatencyComp, function(v)
+        CONFIG.swingLatencyComp = v
+        Changed()
+    end)
+    return swingCtl
+end
+
+local function BuildSwingTab(contentArea, tabFrames)
+    local swingTab = CreateFrame("Frame", nil, contentArea)
+    swingTab:SetAllPoints()
+    swingTab:Hide()
+    tabFrames[TabIndex("Swing")] = swingTab
+
+    local _, content = CreateScrollableContent(swingTab)
+    -- Set while the refresh writes values, so a slider's own OnValueChanged saves nothing.
+    local refreshing = false
+    local flow = NewFlow(content)
+    local function Add(widget, pred) flow.Add(widget, pred) end
+    local function SwingChanged()
+        ns.SaveCurrentProfile()
+        ns.Swing_Refresh()
+        if ns.ApplyLayoutToAllBars then ns.ApplyLayoutToAllBars() end
+        if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
+        flow.Relayout()
+    end
+    flow.Add(CreateSectionHeader(content, "Swing Timer"), nil, 6, nil, true, 10)
+    local desc = content:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    desc:SetWidth(500)
+    desc:SetJustifyH("LEFT")
+    desc:SetSpacing(2)
+    desc:SetText("Off by default. Shows a timer for melee, ranged or both.")
+    flow.Add(desc, nil, 6, nil, true)
+    local swingCtl = CreateSwingControls(content, SwingChanged, function() return refreshing end)
+    local function On() return CONFIG.swingTimer end
+    local function Strip()
+        return CONFIG.swingTimer and CONFIG.swingStyle ~= "row" and CONFIG.swingStyle ~= "overlay"
+    end
+    local function Overlay() return CONFIG.swingTimer and CONFIG.swingStyle == "overlay" end
+    local function Melee() return CONFIG.swingTimer and CONFIG.swingMelee ~= false end
+    local function Ranged() return CONFIG.swingTimer and CONFIG.swingRanged ~= false end
+    local function Range() return CONFIG.swingTimer and CONFIG.swingRangeColours end
+    local function AnyHand() return Melee() or Ranged() end
+    -- The same keys as the Colours tab's swing swatches; each tab refreshes from CONFIG.
+    swingCtl.colours = {}
+    local function SwingSwatch(key, label)
+        local sw = CreateColorSwatch(content, label, DeepCopy(CONFIG[key]), function(c)
+            CONFIG[key] = c
+            DebouncedApplyAndSave(ns.Swing_Refresh)
+        end)
+        swingCtl.colours[key] = sw
+        return sw
+    end
+    Add(swingCtl.on)
+    Add(swingCtl.style, On)
+    Add(swingCtl.rowStyle, function() return CONFIG.swingTimer and CONFIG.swingStyle == "row" end)
+    Add(swingCtl.height, Strip)
+    Add(SwingSwatch("swingBgColor", "Strip Background"), Strip)
+    Add(SwingSwatch("swingRowBgColor", "Row Background"), function()
+        return CONFIG.swingTimer and CONFIG.swingStyle == "row"
+    end)
+    Add(SwingSwatch("swingOverlayMeleeColor", "Melee Overlay Colour"), function() return Overlay() and Melee() end)
+    Add(SwingSwatch("swingOverlayRangedColor", "Ranged Overlay Colour"), function() return Overlay() and Ranged() end)
+    Add(swingCtl.melee, On)
+    local function MeleeDrawn() return Melee() and not Overlay() end
+    local function RangedDrawn() return Ranged() and not Overlay() end
+    Add(swingCtl.swingMeleePos, MeleeDrawn)
+    Add(swingCtl.swingMeleeMode, Melee)
+    Add(SwingSwatch("swingMainColor", "Main Hand Colour"), MeleeDrawn)
+    Add(SwingSwatch("swingOffColor", "Off Hand Colour"), MeleeDrawn)
+    Add(swingCtl.mirror, function() return Melee() and Strip() end)
+    Add(swingCtl.ranged, On)
+    Add(swingCtl.swingRangedPos, RangedDrawn)
+    Add(swingCtl.swingRangedMode, Ranged)
+    Add(SwingSwatch("swingRangedColor", "Ranged Colour"), RangedDrawn)
+    Add(swingCtl.range, AnyHand)
+    Add(SwingSwatch("swingDeadZoneColor", "Dead Zone Colour"), function() return Range() and AnyHand() end)
+    Add(swingCtl.dim, function() return Range() and AnyHand() end)
+    Add(swingCtl.meleeRange, function() return Range() and Melee() end)
+    Add(swingCtl.combat, On)
+    Add(swingCtl.latency, On)
+    flow.Relayout()
+
+    local function RefreshSwingTab()
+        swingCtl.on:SetChecked(CONFIG.swingTimer or false)
+        swingCtl.style:SetValue((CONFIG.swingStyle == "row" or CONFIG.swingStyle == "overlay")
+            and CONFIG.swingStyle or "strip")
+        swingCtl.rowStyle:SetValue(CONFIG.swingRowStyle == "bar" and "bar" or "marks")
+        swingCtl.latency:SetChecked(CONFIG.swingLatencyComp or false)
+        swingCtl.melee:SetChecked(CONFIG.swingMelee ~= false)
+        swingCtl.ranged:SetChecked(CONFIG.swingRanged ~= false)
+        swingCtl.combat:SetChecked(CONFIG.swingCombatOnly or false)
+        swingCtl.mirror:SetChecked(CONFIG.swingMirrorOffHand or false)
+        swingCtl.range:SetChecked(CONFIG.swingRangeColours or false)
+        swingCtl.meleeRange:SetChecked(CONFIG.swingMeleeRange or false)
+        swingCtl.dim:SetValue(CONFIG.swingRangeDim or 0.35)
+        swingCtl.height:SetValue(CONFIG.swingStripHeight or 4)
+        swingCtl.swingMeleePos:SetValue(CONFIG.swingMeleePos == "top" and "top" or "bottom")
+        swingCtl.swingRangedPos:SetValue(CONFIG.swingRangedPos == "top" and "top" or "bottom")
+        swingCtl.swingMeleeMode:SetValue(CONFIG.swingMeleeMode == "swinging" and "swinging" or "seen")
+        swingCtl.swingRangedMode:SetValue(CONFIG.swingRangedMode == "swinging" and "swinging" or "seen")
+        for key, sw in pairs(swingCtl.colours) do
+            if CONFIG[key] then sw:SetColor(DeepCopy(CONFIG[key])) end
+        end
+        flow.Relayout()
+    end
+
+    local function RefreshSwingGuarded()
+        local was = refreshing
+        refreshing = true
+        local ok, err = pcall(RefreshSwingTab)
+        refreshing = was
+        if not ok then
+            print("|cff00ff00[Infall]|r The swing settings could not be refreshed. Reload if it looks wrong: " .. tostring(err))
+        end
+    end
+    swingTab:SetScript("OnShow", RefreshSwingGuarded)
+    ns.RefreshSwingTab = RefreshSwingGuarded
+end
+
 local function BuildStacksTab(contentArea, tabFrames)
     local stacksTab = CreateFrame("Frame", nil, contentArea)
     stacksTab:SetAllPoints()
     stacksTab:Hide()
-    tabFrames[5] = stacksTab
+    tabFrames[TabIndex("Stacks")] = stacksTab
 
     local stacksScroll, stacksContent = CreateScrollableContent(stacksTab)
 
-    local yOff = 0
-    local function AddStacksWidget(widget)
-        widget:SetPoint("TOPLEFT", stacksContent, "TOPLEFT", 10, -yOff)
-        yOff = yOff + widget:GetHeight() + 6
+    -- pred: shown only while it returns true (a master toggle's dependents).
+    local stacksFlow = NewFlow(stacksContent)
+    local function AddStacksWidget(widget, pred)
+        return stacksFlow.Add(widget, pred)
     end
 
-    local function AddStacksHeader(text)
-        yOff = yOff + 10
-        local h = CreateSectionHeader(stacksContent, text)
-        h:SetPoint("TOPLEFT", stacksContent, "TOPLEFT", 10, -yOff)
-        yOff = yOff + 22
+    local function AddStacksHeader(text, pred)
+        stacksFlow.Add(CreateSectionHeader(stacksContent, text), pred, 6, nil, true, 10)
     end
 
     local function AddStacksDescription(text)
         local desc = stacksContent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        desc:SetPoint("TOPLEFT", stacksContent, "TOPLEFT", 10, -yOff)
         desc:SetWidth(500)
         desc:SetJustifyH("LEFT")
         desc:SetSpacing(2)
         desc:SetText(text)
-        yOff = yOff + desc:GetStringHeight() + 6
+        stacksFlow.Add(desc, nil, 6, nil, true)
     end
+    local function SIOn() return CONFIG.stackIndicators end
 
     -- The count on the bar, not the pips. Only its colour stays in Colours.
     AddStacksHeader("Stack Count Text")
@@ -3103,11 +3473,12 @@ local function BuildStacksTab(contentArea, tabFrames)
         CONFIG.stackIndicators = v
         if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
         ns.SaveCurrentProfile()
+        stacksFlow.Relayout()
     end)
     AddStacksWidget(enableCheck)
 
     -- Section 2: Display Settings
-    AddStacksHeader("Display")
+    AddStacksHeader("Display", SIOn)
 
     local siPositionDropdown = CreateDropdown(stacksContent, "Default Position",
         {{text = "Top", value = "TOP"}, {text = "Bottom", value = "BOTTOM"}},
@@ -3117,7 +3488,7 @@ local function BuildStacksTab(contentArea, tabFrames)
             if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
             ns.SaveCurrentProfile()
         end)
-    AddStacksWidget(siPositionDropdown)
+    AddStacksWidget(siPositionDropdown, SIOn)
 
     local siGapSlider = CreateSlider(stacksContent, "Gap from Frame", 0, 10, 1, (CONFIG.stackIndicatorSettings or {}).gap or 2, function(v)
         CONFIG.stackIndicatorSettings = CONFIG.stackIndicatorSettings or {}
@@ -3125,7 +3496,7 @@ local function BuildStacksTab(contentArea, tabFrames)
         if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
         ns.SaveCurrentProfile()
     end)
-    AddStacksWidget(siGapSlider)
+    AddStacksWidget(siGapSlider, SIOn)
 
     local siPipHeightSlider = CreateSlider(stacksContent, "Pip Height", 4, 16, 1, (CONFIG.stackIndicatorSettings or {}).pipHeight or 6, function(v)
         CONFIG.stackIndicatorSettings = CONFIG.stackIndicatorSettings or {}
@@ -3133,7 +3504,7 @@ local function BuildStacksTab(contentArea, tabFrames)
         if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
         ns.SaveCurrentProfile()
     end)
-    AddStacksWidget(siPipHeightSlider)
+    AddStacksWidget(siPipHeightSlider, SIOn)
 
     local siPipSpacingSlider = CreateSlider(stacksContent, "Pip Spacing", 0, 4, 1, (CONFIG.stackIndicatorSettings or {}).pipSpacing or 1, function(v)
         CONFIG.stackIndicatorSettings = CONFIG.stackIndicatorSettings or {}
@@ -3141,7 +3512,7 @@ local function BuildStacksTab(contentArea, tabFrames)
         if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
         ns.SaveCurrentProfile()
     end)
-    AddStacksWidget(siPipSpacingSlider)
+    AddStacksWidget(siPipSpacingSlider, SIOn)
 
     local siRowSpacingSlider = CreateSlider(stacksContent, "Row Spacing", 0, 4, 1, (CONFIG.stackIndicatorSettings or {}).rowSpacing or 1, function(v)
         CONFIG.stackIndicatorSettings = CONFIG.stackIndicatorSettings or {}
@@ -3149,7 +3520,7 @@ local function BuildStacksTab(contentArea, tabFrames)
         if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
         ns.SaveCurrentProfile()
     end)
-    AddStacksWidget(siRowSpacingSlider)
+    AddStacksWidget(siRowSpacingSlider, SIOn)
 
     local siBorderSizeSlider = CreateSlider(stacksContent, "Border Size", 0, 3, 1, (CONFIG.stackIndicatorSettings or {}).borderSize or 1, function(v)
         CONFIG.stackIndicatorSettings = CONFIG.stackIndicatorSettings or {}
@@ -3157,7 +3528,7 @@ local function BuildStacksTab(contentArea, tabFrames)
         if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
         ns.SaveCurrentProfile()
     end)
-    AddStacksWidget(siBorderSizeSlider)
+    AddStacksWidget(siBorderSizeSlider, SIOn)
 
     local siGlowCheck = CreateCheckbox(stacksContent, "Glow at Max Stacks",
         "Pulse a glow overlay when an indicator reaches its maximum stacks",
@@ -3166,11 +3537,12 @@ local function BuildStacksTab(contentArea, tabFrames)
             CONFIG.stackIndicatorSettings.glowAtMax = v
             if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
             ns.SaveCurrentProfile()
+            stacksFlow.Relayout()
         end)
-    AddStacksWidget(siGlowCheck)
+    AddStacksWidget(siGlowCheck, SIOn)
 
     -- Section 3: Colours
-    AddStacksHeader("Colours")
+    AddStacksHeader("Colours", SIOn)
 
     local siEmptyColourSwatch = CreateColorSwatch(stacksContent, "Empty Pip",
         DeepCopy((CONFIG.stackIndicatorSettings or {}).emptyColor or {0.12, 0.12, 0.12, 0.6}),
@@ -3180,7 +3552,7 @@ local function BuildStacksTab(contentArea, tabFrames)
             if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
             ns.SaveCurrentProfile()
         end)
-    AddStacksWidget(siEmptyColourSwatch)
+    AddStacksWidget(siEmptyColourSwatch, SIOn)
 
     local siBorderColourSwatch = CreateColorSwatch(stacksContent, "Pip Border",
         DeepCopy((CONFIG.stackIndicatorSettings or {}).borderColor or CONFIG.bordercolor or {0, 0, 0, 1}),
@@ -3190,7 +3562,7 @@ local function BuildStacksTab(contentArea, tabFrames)
             if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
             ns.SaveCurrentProfile()
         end)
-    AddStacksWidget(siBorderColourSwatch)
+    AddStacksWidget(siBorderColourSwatch, SIOn)
 
     local siGlowColourSwatch = CreateColorSwatch(stacksContent, "Max Stack Glow",
         DeepCopy((CONFIG.stackIndicatorSettings or {}).glowColor or {1, 1, 1, 0.6}),
@@ -3200,7 +3572,9 @@ local function BuildStacksTab(contentArea, tabFrames)
             if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
             ns.SaveCurrentProfile()
         end)
-    AddStacksWidget(siGlowColourSwatch)
+    AddStacksWidget(siGlowColourSwatch, function()
+        return CONFIG.stackIndicators and (CONFIG.stackIndicatorSettings or {}).glowAtMax ~= false
+    end)
 
     -- Section 4: Configured Indicators
     AddStacksHeader("Configured Indicators")
@@ -3208,8 +3582,8 @@ local function BuildStacksTab(contentArea, tabFrames)
 
     local siListContainer = CreateFrame("Frame", nil, stacksContent)
     siListContainer:SetSize(520, 1)
-    local siListTopY = yOff
-    AddStacksWidget(siListContainer)
+    local siListTopY = 0
+    local siListItem = AddStacksWidget(siListContainer)
 
     local siRowFrames = {}
     local RefreshStacksGrid
@@ -4124,7 +4498,12 @@ local function BuildStacksTab(contentArea, tabFrames)
 
     RebuildSIListUI()
 
-    stacksContent:SetHeight(yOff + 20)
+    -- The list and the sections anchored under it set the content height.
+    stacksFlow.after = function()
+        siListTopY = siListItem.y or siListTopY
+        UpdateStacksContentHeight()
+    end
+    stacksFlow.Relayout()
 
     local function RefreshStacksTab()
         enableCheck:SetChecked(CONFIG.stackIndicators or false)
@@ -4145,6 +4524,7 @@ local function BuildStacksTab(contentArea, tabFrames)
         RebuildSIListUI()
         RefreshStacksGrid()
         RefreshPowerTypeGrid()
+        stacksFlow.Relayout()
     end
 
     stacksTab:SetScript("OnShow", RefreshStacksTab)
@@ -4197,7 +4577,7 @@ local function BuildSettings()
                 LoadEssentialCooldowns()
                 -- Switch to Bars tab after reset.
                 C_Timer.After(0, function()
-                    SelectTab(1)
+                    SelectTab(TabIndex("Bars"))
                     -- Refresh cooldown rows and buff pool.
                     if RefreshCooldownRows then RefreshCooldownRows() end
                     if RefreshBuffPool then RefreshBuffPool() end
@@ -4234,24 +4614,17 @@ local function BuildSettings()
 
     -- Tabs overlap their neighbours, and each later tab draws over the one before,
     -- so a hovered tab is lifted above both for as long as the pointer is on it.
-    ns.LiftTabOnHover = function(btn)
-        local base = btn:GetFrameLevel()
-        btn:HookScript("OnEnter", function(self) self:SetFrameLevel(base + 4) end)
-        btn:HookScript("OnLeave", function(self) self:SetFrameLevel(base) end)
-    end
-
     -- Tab bar
     for i, name in ipairs(TAB_NAMES) do
         local btn = CreateFrame("Button", "InfallSettingsTab" .. i, settingsFrame, "PanelTabButtonTemplate")
         btn:SetText(name)
-        PanelTemplates_TabResize(btn, 8, nil, nil, nil, btn:GetFontString():GetStringWidth() + 40)
+        ns.StyleTab(btn)
         if i == 1 then
             btn:SetPoint("TOPLEFT", 16, -46)
         else
             btn:SetPoint("LEFT", tabButtons[i - 1], "RIGHT", -8, 0)
         end
         btn:SetScript("OnClick", function() SelectTab(i) end)
-        ns.LiftTabOnHover(btn)
         tabButtons[i] = btn
     end
 
@@ -4264,7 +4637,7 @@ local function BuildSettings()
     local barsTab = CreateFrame("Frame", nil, contentArea)
     barsTab:SetAllPoints()
     barsTab:Hide()
-    tabFrames[1] = barsTab
+    tabFrames[TabIndex("Bars")] = barsTab
 
     -- State for click-to-select pairing
     local selectedBuff = nil
@@ -4355,18 +4728,19 @@ local function BuildSettings()
     end)
     refreshBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
 
-    -- 12.1 Note, right aligned on the Refresh List row.
+    -- Setup guide, right aligned on the Refresh List row.
     local noteBtn = CreateFrame("Button", nil, instrBlock, "UIPanelButtonTemplate")
     noteBtn:SetSize(100, 22)
     noteBtn:SetPoint("BOTTOMRIGHT", -12, 10)
-    noteBtn:SetText("12.1 Note")
+    local noteLabel = "Setup Guide"
+    noteBtn:SetText(noteLabel)
     noteBtn:SetScript("OnClick", function()
         if ns.Migrate121 then ns.Migrate121.ShowNote() end
     end)
     noteBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
-        GameTooltip:SetText("12.1 Note")
-        GameTooltip:AddLine("Why buffs in Tracked Buffs are estimated, and which of yours are.", 0.7, 0.7, 0.7, true)
+        GameTooltip:SetText(noteLabel)
+        GameTooltip:AddLine("How to set up your bars, and which of your buffs are still estimated.", 0.7, 0.7, 0.7, true)
         GameTooltip:Show()
     end)
     noteBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -4385,7 +4759,7 @@ local function BuildSettings()
     cdmBtn:SetScript("OnClick", ns.OpenCooldownManager)
 
     -- The paragraph wraps to a different number of lines depending on the player's font
-    -- and panel width, so a fixed block height dropped the last line onto the buttons.
+    -- and panel width, so a fixed block height would drop the last line onto the buttons.
     -- Guarded against re-entry because setting the height re-fires OnSizeChanged.
     local INSTR_TOP, INSTR_GAP, INSTR_BTN, INSTR_BOT = 10, 8, 22, 10
     local lastInstrW, lastInstrH
@@ -4452,14 +4826,13 @@ local function BuildSettings()
     for i, name in ipairs(poolTabNames) do
         local tab = CreateFrame("Button", nil, bottomPanel, "PanelTabButtonTemplate")
         tab:SetText(name)
-        PanelTemplates_TabResize(tab, 8)
+        ns.StyleTab(tab)
         tab:SetID(i)
         if i == 1 then
             tab:SetPoint("TOPLEFT", 4, -2)
         else
             tab:SetPoint("LEFT", poolTabButtons[i - 1], "RIGHT", -8, 0)
         end
-        ns.LiftTabOnHover(tab)
         poolTabButtons[i] = tab
     end
 
@@ -4613,8 +4986,8 @@ local function BuildSettings()
         local mappings = CONFIG.buffMappings and CONFIG.buffMappings[cooldownID]
         local function applyBuffSlot(slot, colorBtn, m)
             -- A custom entry has no buffCooldownIDs to look art up from, so it
-            -- carries its own. Without this branch the slot rendered empty and
-            -- there was no colour control, which read as nothing having been set.
+            -- carries its own; without it the slot would render empty with no colour
+            -- control, reading as nothing set.
             if m and (m.customDuration or m.glowSource) then
                 slot.icon:SetTexture(m.glowSource and CooldownIcon(cooldownID, nil) or 136243)
                 slot.icon:Show()
@@ -4685,8 +5058,7 @@ local function BuildSettings()
             local ce = self.customEntry
             if ce and ce.glowSource then
                 GameTooltip:SetText(slotName .. ": while glowing", 1, 1, 1)
-                GameTooltip:AddLine("Full bar while this ability's glow is up, gone when it ends.",
-                    0.7, 0.7, 0.7, true)
+                GameTooltip:AddLine(GLOW_LANE_TIP, 0.7, 0.7, 0.7, true)
                 GameTooltip:AddLine("Right click: remove", 0.5, 0.8, 0.5)
                 GameTooltip:Show()
                 ns.HideSpellTooltip()
@@ -6323,6 +6695,14 @@ local function BuildSettings()
 
         topContent:SetHeight(math.max(yOffset, 1))
         HighlightAvailableSlots()
+        -- What the tab drew: rows, ids with no cooldown info, content height, scroll, visibility.
+        if ns.Report and ns.Report.Log then
+            local okS, scroll, range = pcall(function() return topScroll:GetVerticalScroll(), topScroll:GetVerticalScrollRange() end)
+            ns.Report.Log(string.format("settings drawn rows=%d missed=%d h=%.0f w=%.0f scroll=%s range=%s shown=%s",
+                rowIndex, #cooldownIDs - rowIndex, yOffset, topContent:GetWidth() or -1,
+                okS and string.format("%.0f", scroll or -1) or "?", okS and string.format("%.0f", range or -1) or "?",
+                tostring(topPanel:IsVisible())))
+        end
     end
 
     -- Refresh Buff Pool
@@ -6740,35 +7120,37 @@ local function BuildSettings()
     local displayTab = CreateFrame("Frame", nil, contentArea)
     displayTab:SetAllPoints()
     displayTab:Hide()
-    tabFrames[2] = displayTab
+    tabFrames[TabIndex("Display")] = displayTab
 
     local dispScroll, dispContent = CreateScrollableContent(displayTab)
     -- A slider's SetValue fires its own OnValueChanged, so every handler below must
     -- honour this. Extras Bar Height is the damaging one: nil means follow bar height.
     local dispRefreshing = false
 
-    local dispY = 0
-    local function AddDispWidget(widget)
-        widget:SetPoint("TOPLEFT", dispContent, "TOPLEFT", 10, -dispY)
-        dispY = dispY + widget:GetHeight() + 6
+    -- pred: shown only while it returns true (a master toggle's dependents).
+    local dispFlow = NewFlow(dispContent)
+    local function AddDispWidget(widget, pred, gap)
+        dispFlow.Add(widget, pred, gap)
     end
 
-    local function AddDispHeader(text)
-        dispY = dispY + 10
-        local h = CreateSectionHeader(dispContent, text)
-        h:SetPoint("TOPLEFT", dispContent, "TOPLEFT", 10, -dispY)
-        dispY = dispY + 22
+    local function AddDispHeader(text, pred)
+        dispFlow.Add(CreateSectionHeader(dispContent, text), pred, 6, nil, true, 10)
     end
 
-    local function AddDispDescription(text)
+    local function AddDispDescription(text, pred)
         local desc = dispContent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-        desc:SetPoint("TOPLEFT", dispContent, "TOPLEFT", 10, -dispY)
         desc:SetWidth(500)
         desc:SetJustifyH("LEFT")
         desc:SetSpacing(2)
         desc:SetText(text)
-        dispY = dispY + desc:GetStringHeight() + 6
+        dispFlow.Add(desc, pred, 6, nil, true)
     end
+
+    AddDispHeader("Visibility")
+    dispContent.alwaysShowCheck = ns.CreateAlwaysShowCheck(dispContent)
+    AddDispWidget(dispContent.alwaysShowCheck)
+    dispContent.friendlyHideCheck = ns.CreateFriendlyHideCheck(dispContent)
+    AddDispWidget(dispContent.friendlyHideCheck, function() return CONFIG.redshift end)
 
     -- Timeline
     AddDispHeader("Timeline")
@@ -6868,7 +7250,6 @@ local function BuildSettings()
     -- Texture note
     local texNoteBlock = CreateFrame("Frame", nil, dispContent, "BackdropTemplate")
     texNoteBlock:SetSize(500, 40)
-    texNoteBlock:SetPoint("TOPLEFT", dispContent, "TOPLEFT", 10, -dispY)
     texNoteBlock:SetBackdrop({
         bgFile = "Interface\\Buttons\\WHITE8x8",
         edgeFile = "Interface\\Buttons\\WHITE8x8",
@@ -6884,7 +7265,7 @@ local function BuildSettings()
     texNoteText:SetSpacing(2)
     texNoteText:SetText("Bar texture is not configurable here. The smooth gradient is required for the visual effect of\nbars filling and emptying. To swap textures, replace Smooth.tga in the addon folder.")
 
-    dispY = dispY + 48
+    AddDispWidget(texNoteBlock, nil, 8)
 
     -- Padding
     AddDispHeader("Padding")
@@ -6907,6 +7288,7 @@ local function BuildSettings()
     AddDispWidget(padBotSlider)
 
     local padLeftSlider = CreateSlider(dispContent, "Padding Left", 0, 20, 1, CONFIG.paddingLeft, function(v)
+        if dispRefreshing then return end
         CONFIG.paddingLeft = v
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
@@ -6914,6 +7296,7 @@ local function BuildSettings()
     AddDispWidget(padLeftSlider)
 
     local padRightSlider = CreateSlider(dispContent, "Padding Right", 0, 20, 1, CONFIG.paddingRight, function(v)
+        if dispRefreshing then return end
         CONFIG.paddingRight = v
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
@@ -6925,6 +7308,7 @@ local function BuildSettings()
     AddDispDescription("Size and spacing of ability icons on the left side of each bar. Icon gap is the space between the icon and the bar.")
 
     local iconSizeSlider = CreateSlider(dispContent, "Icon Size", 16, 48, 1, CONFIG.iconSize, function(v)
+        if dispRefreshing then return end
         CONFIG.iconSize = v
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
@@ -6932,6 +7316,7 @@ local function BuildSettings()
     AddDispWidget(iconSizeSlider)
 
     local iconGapSlider = CreateSlider(dispContent, "Icon Gap", 0, 30, 1, CONFIG.iconGap or 10, function(v)
+        if dispRefreshing then return end
         CONFIG.iconGap = v
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
@@ -6940,6 +7325,7 @@ local function BuildSettings()
 
     local hiddenIconSlider = CreateSlider(dispContent, "Space Left Of Bars When Icons Off", 0, 40, 1,
         CONFIG.hiddenIconWidth or 0, function(v)
+        if dispRefreshing then return end
         CONFIG.hiddenIconWidth = v
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
@@ -6952,6 +7338,7 @@ local function BuildSettings()
     AddDispDescription("The vertical line showing the current moment in time. Wider values make it easier to see.")
 
     local nowLineSlider = CreateSlider(dispContent, "Now Line Width", 1, 6, 1, CONFIG.nowLineWidth, function(v)
+        if dispRefreshing then return end
         CONFIG.nowLineWidth = v
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
@@ -6963,6 +7350,7 @@ local function BuildSettings()
     AddDispDescription("The Global Cooldown indicator. The spark is the bright line at the leading edge of the GCD bar.")
 
     local gcdSparkSlider = CreateSlider(dispContent, "GCD Spark Width", 1, 6, 1, CONFIG.gcdSparkWidth, function(v)
+        if dispRefreshing then return end
         CONFIG.gcdSparkWidth = v
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
@@ -6970,6 +7358,8 @@ local function BuildSettings()
     AddDispWidget(gcdSparkSlider)
 
     -- Each header owns its own toggle, width and colour.
+    local function CastSparkOn() return CONFIG.castSpark end
+    local function PressSparkOn() return CONFIG.pressSpark end
     AddDispHeader("Cast Spark")
     AddDispDescription("Draws a line at the end of a cast, crossing every lane and travelling toward the now line, so you can read where the cast lands against everything else on the timeline.")
 
@@ -6977,28 +7367,31 @@ local function BuildSettings()
         "Off by default. Channels and empowered casts use it too.", CONFIG.castSpark, function(v)
         CONFIG.castSpark = v
         ns.SaveCurrentProfile()
+        dispFlow.Relayout()
     end)
     AddDispWidget(castSparkCheck)
 
     local castSparkWidthSlider = CreateSlider(dispContent, "Cast Spark Width", 1, 6, 1, CONFIG.castSparkWidth, function(v)
+        if dispRefreshing then return end
         CONFIG.castSparkWidth = v
         ns.SaveCurrentProfile()
     end)
-    AddDispWidget(castSparkWidthSlider)
+    AddDispWidget(castSparkWidthSlider, CastSparkOn)
 
     local castSparkMatchCheck = CreateCheckbox(dispContent, "Match The Cast Bar Colour",
         "Uses the colour of the spell being cast, including any per spell cast colour. Untick to always use the colour below.",
         CONFIG.castSparkMatchCast, function(v)
         CONFIG.castSparkMatchCast = v
         ns.SaveCurrentProfile()
+        dispFlow.Relayout()
     end)
-    AddDispWidget(castSparkMatchCheck)
+    AddDispWidget(castSparkMatchCheck, CastSparkOn)
 
     local castSparkSwatch = CreateColorSwatch(dispContent, "Cast Spark Colour", DeepCopy(CONFIG.castSparkColor), function(c)
         CONFIG.castSparkColor = c
         ns.SaveCurrentProfile()
     end)
-    AddDispWidget(castSparkSwatch)
+    AddDispWidget(castSparkSwatch, function() return CONFIG.castSpark and CONFIG.castSparkMatchCast == false end)
 
     AddDispHeader("Spell Queue Window")
     AddDispDescription("Marks where the spell queue window opens, a fixed distance behind the global cooldown's leading edge. Press an ability after this line and the game stores the press and fires it the instant the global cooldown ends, instead of throwing it away.")
@@ -7008,20 +7401,24 @@ local function BuildSettings()
         CONFIG.queueSpark, function(v)
         CONFIG.queueSpark = v
         ns.SaveCurrentProfile()
+        dispFlow.Relayout()
     end)
     AddDispWidget(queueSparkCheck)
 
     local queueSparkWidthSlider = CreateSlider(dispContent, "Queue Window Spark Width", 1, 6, 1, CONFIG.queueSparkWidth, function(v)
+        if dispRefreshing then return end
         CONFIG.queueSparkWidth = v
+        ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
     end)
-    AddDispWidget(queueSparkWidthSlider)
+    AddDispWidget(queueSparkWidthSlider, function() return CONFIG.queueSpark end)
 
     local pressSparkCheck = CreateCheckbox(dispContent, "Enable Keypress Spark",
         "Off by default. Marks every press on the timeline and carries it back through the past, coloured for whether it landed inside the queue window or after it closed.",
         CONFIG.pressSpark, function(v)
         CONFIG.pressSpark = v
         ns.SaveCurrentProfile()
+        dispFlow.Relayout()
     end)
     AddDispWidget(pressSparkCheck)
 
@@ -7031,13 +7428,14 @@ local function BuildSettings()
         CONFIG.pressSparkCastOnly = v
         ns.SaveCurrentProfile()
     end)
-    AddDispWidget(pressCastOnlyCheck)
+    AddDispWidget(pressCastOnlyCheck, PressSparkOn)
 
     local pressSparkWidthSlider = CreateSlider(dispContent, "Keypress Spark Width", 1, 6, 1, CONFIG.pressSparkWidth, function(v)
+        if dispRefreshing then return end
         CONFIG.pressSparkWidth = v
         ns.SaveCurrentProfile()
     end)
-    AddDispWidget(pressSparkWidthSlider)
+    AddDispWidget(pressSparkWidthSlider, PressSparkOn)
 
     local iconQueuedCheck = CreateCheckbox(dispContent, "Highlight Queued Icons",
         "Tints an icon while that spell is queued as your next cast, the same as your action bars do.",
@@ -7056,14 +7454,16 @@ local function BuildSettings()
         CONFIG.dotTicks, function(v)
         CONFIG.dotTicks = v
         ns.SaveCurrentProfile()
+        dispFlow.Relayout()
     end)
     AddDispWidget(dotTicksCheck)
 
     local dotTickWidthSlider = CreateSlider(dispContent, "DoT Tick Width", 1, 6, 1, CONFIG.dotTickWidth, function(v)
+        if dispRefreshing then return end
         CONFIG.dotTickWidth = v
         ns.SaveCurrentProfile()
     end)
-    AddDispWidget(dotTickWidthSlider)
+    AddDispWidget(dotTickWidthSlider, function() return CONFIG.dotTicks end)
 
     -- Static Height
     AddDispHeader("Static Height")
@@ -7077,24 +7477,27 @@ local function BuildSettings()
         end
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
+        dispFlow.Relayout()
     end)
     AddDispWidget(staticCheck)
 
     local staticHeightSlider = CreateSlider(dispContent, "Static Height (px)", 40, 400, 1, CONFIG.staticHeight or 150, function(v)
+        if dispRefreshing then return end
         if CONFIG.staticHeight then
             CONFIG.staticHeight = v
             ApplyLayoutToAllBars()
             ns.SaveCurrentProfile()
         end
     end)
-    AddDispWidget(staticHeightSlider)
+    AddDispWidget(staticHeightSlider, function() return CONFIG.staticHeight ~= nil end)
 
     local staticFramesSlider = CreateSlider(dispContent, "Min Bars for Static", 0, 20, 1, CONFIG.staticFrames or 0, function(v)
+        if dispRefreshing then return end
         CONFIG.staticFrames = v
         ApplyLayoutToAllBars()
         ns.SaveCurrentProfile()
     end)
-    AddDispWidget(staticFramesSlider)
+    AddDispWidget(staticFramesSlider, function() return CONFIG.staticHeight ~= nil end)
 
     -- Time Lines
     AddDispHeader("Time Lines")
@@ -7209,7 +7612,7 @@ local function BuildSettings()
     end)
     AddDispWidget(growUpCheck)
 
-    dispContent:SetHeight(dispY + 20)
+    dispFlow.Relayout()
 
     -- Body split out so the flag can be restored through a pcall: a throw in
     -- here would otherwise leave the whole Display tab read only.
@@ -7231,10 +7634,20 @@ local function BuildSettings()
         hiddenIconSlider:SetValue(CONFIG.hiddenIconWidth or 0)
         nowLineSlider:SetValue(CONFIG.nowLineWidth or 2)
         gcdSparkSlider:SetValue(CONFIG.gcdSparkWidth or 3)
+        dispContent.alwaysShowCheck:SetChecked(CONFIG.redshift)
+        dispContent.friendlyHideCheck:SetChecked(CONFIG.hideFriendlyTarget or false)
         castSparkCheck:SetChecked(CONFIG.castSpark or false)
         castSparkWidthSlider:SetValue(CONFIG.castSparkWidth or 1)
         castSparkMatchCheck:SetChecked(CONFIG.castSparkMatchCast ~= false)
         if CONFIG.castSparkColor then castSparkSwatch:SetColor(DeepCopy(CONFIG.castSparkColor)) end
+        queueSparkCheck:SetChecked(CONFIG.queueSpark or false)
+        queueSparkWidthSlider:SetValue(CONFIG.queueSparkWidth or 2)
+        pressSparkCheck:SetChecked(CONFIG.pressSpark or false)
+        pressCastOnlyCheck:SetChecked(CONFIG.pressSparkCastOnly or false)
+        pressSparkWidthSlider:SetValue(CONFIG.pressSparkWidth or 2)
+        iconQueuedCheck:SetChecked(CONFIG.iconQueued ~= false)
+        dotTicksCheck:SetChecked(CONFIG.dotTicks or false)
+        dotTickWidthSlider:SetValue(CONFIG.dotTickWidth or 1)
         staticCheck:SetChecked(CONFIG.staticHeight ~= nil)
         staticHeightSlider:SetValue(CONFIG.staticHeight or 150)
         staticFramesSlider:SetValue(CONFIG.staticFrames or 0)
@@ -7254,9 +7667,10 @@ local function BuildSettings()
         posYSlider:SetValue(py)
         smoothCheck:SetChecked(CONFIG.smoothBars or false)
         growUpCheck:SetChecked(CONFIG.growDirection == "UP")
+        dispFlow.Relayout()
     end
 
-    displayTab:SetScript("OnShow", function()
+    local function RefreshDisplayGuarded()
         local was = dispRefreshing
         dispRefreshing = true
         local ok, err = pcall(RefreshDisplayTab)
@@ -7264,7 +7678,9 @@ local function BuildSettings()
         if not ok then
             print("|cff00ff00[Infall]|r The display settings could not be refreshed. Reload if it looks wrong: " .. tostring(err))
         end
-    end)
+    end
+    displayTab:SetScript("OnShow", RefreshDisplayGuarded)
+    ns.RefreshDisplayTab = RefreshDisplayGuarded
 
     -- TAB C: COLOURS
     BuildColoursTab(contentArea, tabFrames)
@@ -7273,7 +7689,7 @@ local function BuildSettings()
     local togglesTab = CreateFrame("Frame", nil, contentArea)
     togglesTab:SetAllPoints()
     togglesTab:Hide()
-    tabFrames[4] = togglesTab
+    tabFrames[TabIndex("Toggles")] = togglesTab
 
     local togScroll, togContent = CreateScrollableContent(togglesTab)
 
@@ -7295,24 +7711,27 @@ local function BuildSettings()
     local reactiveCheck = CreateCheckbox(togContent, "Reactive Icons", "Colour icons based on usability (mana, range)", CONFIG.reactiveIcons, function(v)
         CONFIG.reactiveIcons = v
         ns.SaveCurrentProfile()
+        if ns.ApplyReactiveIcons then ns.ApplyReactiveIcons() end
     end)
     AddTogWidget(reactiveCheck)
 
     local desatCheck = CreateCheckbox(togContent, "Desaturate on Cooldown", "Desaturate icons when ability is on cooldown", CONFIG.desaturateOnCooldown, function(v)
         CONFIG.desaturateOnCooldown = v
         ns.SaveCurrentProfile()
+        if ns.ApplyDesaturation then ns.ApplyDesaturation() end
     end)
     AddTogWidget(desatCheck)
 
-    local redshiftCheck = CreateCheckbox(togContent, "Redshift", "Hide bars when out of combat with no hostile target", CONFIG.redshift, function(v)
-        CONFIG.redshift = v
-        ns.SaveCurrentProfile()
-    end)
+    local redshiftCheck = ns.CreateAlwaysShowCheck(togContent)
     AddTogWidget(redshiftCheck)
+
+    local friendlyHideCheck = ns.CreateFriendlyHideCheck(togContent)
+    AddTogWidget(friendlyHideCheck)
 
     local pandemicCheck = CreateCheckbox(togContent, "Pandemic Pulse", "Pulse buff and debuff bars while they can be refreshed without losing time", CONFIG.pandemicPulse, function(v)
         CONFIG.pandemicPulse = v
         ns.SaveCurrentProfile()
+        if ns.ApplyPandemicPulse then ns.ApplyPandemicPulse() end
     end)
     AddTogWidget(pandemicCheck)
 
@@ -7422,7 +7841,9 @@ local function BuildSettings()
     AddTogWidget(forceAlwaysCheck)
 
     local autoPairCheck = CreateCheckbox(togContent, "Pair Buffs Automatically",
-        "Off by default. Pair rows by hand on the Bars and Icons tabs. Turn this on to have empty pairings filled in from the Cooldown Manager instead, preferring a Tracked Bars entry, which is a guess and can light a row on the wrong aura.",
+        ns.IS_FOREVER
+            and "On by default here. Fills empty pairings from the Cooldown Manager, preferring a Tracked Bars entry. It is a guess and can light a row on the wrong aura; untick it to pair rows by hand on the Bars and Icons tabs."
+            or "Off by default. Pair rows by hand on the Bars and Icons tabs. Turn this on to have empty pairings filled in from the Cooldown Manager instead, preferring a Tracked Bars entry, which is a guess and can light a row on the wrong aura.",
         CONFIG.autoPairBuffs == true, function(v)
             CONFIG.autoPairBuffs = v
             if v and not InCombatLockdown() then
@@ -7484,6 +7905,8 @@ local function BuildSettings()
     AddTogWidget(showCdDurationCheck)
 
     local cdMinDurSlider = CreateSlider(togContent, "Minimum Cooldown (seconds)", 0, 120, 1, CONFIG.cdTextMinDuration or 30, function(v)
+        -- A refresh showing the saved value is not a change.
+        if ns._togRefreshing then return end
         CONFIG.cdTextMinDuration = v
         if ns.UpdateDurationTextSettings then ns.UpdateDurationTextSettings() end
         ns.SaveCurrentProfile()
@@ -7548,10 +7971,11 @@ local function BuildSettings()
 
     togContent:SetHeight(togY + 20)
 
-    togglesTab:SetScript("OnShow", function()
+    ns.RefreshTogglesTab = function()
         reactiveCheck:SetChecked(CONFIG.reactiveIcons)
         desatCheck:SetChecked(CONFIG.desaturateOnCooldown)
         redshiftCheck:SetChecked(CONFIG.redshift)
+        friendlyHideCheck:SetChecked(CONFIG.hideFriendlyTarget or false)
         pandemicCheck:SetChecked(CONFIG.pandemicPulse)
         castBarCheck:SetChecked(CONFIG.hideBlizzCastBar)
         lockedCheck:SetChecked(CONFIG.locked)
@@ -7567,16 +7991,19 @@ local function BuildSettings()
         hideBuffIconCheck:SetChecked(CONFIG.hideBuffIconCD)
         hideBuffBarCheck:SetChecked(CONFIG.hideBuffBarCD)
         showCdDurationCheck:SetChecked(CONFIG.showCooldownDuration)
+        ns._togRefreshing = true
         cdMinDurSlider:SetValue(CONFIG.cdTextMinDuration or 30)
+        ns._togRefreshing = nil
         if runeCdCheck then runeCdCheck:SetChecked(CONFIG.estimateRuneCooldowns) end
         RefreshCDMStatus()
-    end)
+    end
+    togglesTab:SetScript("OnShow", ns.RefreshTogglesTab)
 
     -- TAB E: PROFILES
     local profilesTab = CreateFrame("Frame", nil, contentArea)
     profilesTab:SetAllPoints()
     profilesTab:Hide()
-    tabFrames[8] = profilesTab
+    tabFrames[TabIndex("Profiles")] = profilesTab
 
     local profScroll, profContent = CreateScrollableContent(profilesTab)
 
@@ -8198,6 +8625,11 @@ local function BuildSettings()
         })
     end
 
+    -- TAB: SWING, Forever only
+    if TabIndex("Swing") then
+        BuildSwingTab(contentArea, tabFrames)
+    end
+
     -- TAB H: ICONS
     if ns.BuildIconsTab then
         ns.BuildIconsTab(contentArea, tabFrames, {
@@ -8248,7 +8680,7 @@ local function BuildSettings()
         combatWatch:SetScript("OnEvent", StopPanelMove)
     end
 
-    SelectTab(1)
+    SelectTab(TabIndex("Bars"))
 end
 
 -- SETTINGS API

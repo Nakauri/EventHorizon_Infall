@@ -1,13 +1,12 @@
 -- EventHorizon Infall: charge past columns.
 
 -- A column per past moment, each fed the charge count from that moment.
--- READ docs/charge-past-delay-line.md before editing this file.
 
 local ns = EventHorizon_Infall
 local CONFIG = ns.CONFIG
 
 -- Device pixels per column, held CONSTANT so a longer past window looks identical
--- instead of stair stepping. A fixed column COUNT made colW grow with the window.
+-- instead of stair stepping; a fixed column count would make colW grow with the window.
 -- The smoothness setting picks it: 4 is 1px, 3 is 2px, 2 is 3px, 1 is 4px.
 local COL_BUDGET = 440
 

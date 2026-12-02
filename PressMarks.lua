@@ -1,6 +1,5 @@
 -- EventHorizon Infall: keypress marks.
 
--- READ docs/press-marks.md before editing this file.
 
 local ns = EventHorizon_Infall
 local CONFIG = ns.CONFIG

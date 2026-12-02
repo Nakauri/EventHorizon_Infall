@@ -22,7 +22,7 @@ local activeCast
 -- activeCast is row-matched only.
 local sparkCast
 -- Forward declared here as one table: the main chunk has a hard
--- ceiling of 200 locals and these used to spend one apiece.
+-- ceiling of 200 locals, and one table spends one.
 local EHF = {}
 local queueWindowSeconds = 0
 local cachedGcdDurObj
@@ -295,6 +295,7 @@ end
 local function RowMatchesCastSpell(row, castSpellID)
     if not castSpellID then return false end
     if row.spellID == castSpellID or row.baseSpellID == castSpellID then return true end
+    if ns.IS_FOREVER and ns.RowCastIDs and ns.RowCastIDs(row)[castSpellID] then return true end
     local castSet = SpellIdentitySet(castSpellID)
     if not castSet then return false end
     if (row.spellID and castSet[row.spellID]) or (row.baseSpellID and castSet[row.baseSpellID]) then
@@ -302,7 +303,9 @@ local function RowMatchesCastSpell(row, castSpellID)
     end
     local rowSet = SpellIdentitySet(row.baseSpellID or row.spellID)
     if rowSet and rowSet[castSpellID] then return true end
+    -- By name only for a spell the player knows: a triggered spell shares the name.
     return ns.SameSpellByName(row.baseSpellID, castSpellID)
+        and (not ns.KnownSpell or ns.KnownSpell(castSpellID) == true) or false
 end
 
 -- The row's own spell, or with includeExtras one of its extra casts. Forever ranks
@@ -315,7 +318,8 @@ function EHF.RowOwnsCast(row, castSpellID, includeExtras)
         or CONFIG.extraCasts[row.spellID]
     if not extras then return false end
     for _, extraID in ipairs(extras) do
-        if extraID == castSpellID or ns.SameSpellByName(extraID, castSpellID) then return true end
+        if extraID == castSpellID or (ns.SameSpellByName(extraID, castSpellID)
+            and (not ns.KnownSpell or ns.KnownSpell(castSpellID) == true)) then return true end
     end
     return false
 end
@@ -921,9 +925,33 @@ end
 
 local QUEUED_DEFAULT = {1, 1, 1, 0.22}
 
+-- Custom row range: the picked spell's name when the player knows it and it has a range.
+function EHF.RangeSpellFor(id)
+    if type(id) ~= "number" or issecretvalue(id) then return nil end
+    local okN, name = pcall(C_Spell.GetSpellName, id)
+    if not okN or issecretvalue(name) or type(name) ~= "string" or name == "" then return nil end
+    local okR, has = pcall(C_Spell.SpellHasRange, name)
+    if not okR or issecretvalue(has) or has ~= true then return nil end
+    if C_Spell.EnableSpellRangeCheck then pcall(C_Spell.EnableSpellRangeCheck, name, true) end
+    return name
+end
+
+function EHF.UpdateCustomRange(row)
+    if not row.rangeSpell or row.extrasType ~= "custom" or CONFIG.hideIcons then return end
+    local out = false
+    if CONFIG.reactiveIcons then
+        local ok, v = pcall(C_Spell.IsSpellInRange, row.rangeSpell, "target")
+        out = ok and v ~= nil and not issecretvalue(v) and v == false
+    end
+    row.icon:SetVertexColor(unpack(out and CONFIG.iconNotInRangeColor or CONFIG.iconUsableColor))
+end
+
 local function UpdateIconState(row)
     if CONFIG.hideIcons then return end
-    if not row.spellID then return end
+    if not row.spellID then
+        EHF.UpdateCustomRange(row)
+        return
+    end
 
     -- Queued composes over cooldown, ready and buff alike, so it is not gated on
     -- reactiveIcons.
@@ -1220,6 +1248,8 @@ local function ApplyBuffLayer(row)
         row.castFrame:SetFrameLevel(baseLevel + 6)
         row.gcdBar:SetFrameLevel(baseLevel + 7)
     end
+    if row.swingMeleeBar then row.swingMeleeBar:SetFrameLevel(baseLevel + 6) end
+    if row.swingRangedBar then row.swingRangedBar:SetFrameLevel(baseLevel + 6) end
     -- Charge wrappers + indicator match cdBar level
     local cdLevel = row.cdBar:GetFrameLevel()
     if row.depletedIndicator then row.depletedIndicator:SetFrameLevel(cdLevel) end
@@ -1333,6 +1363,9 @@ local function CreateHiddenCooldown(rowRef, timerType)
                 EHF.UpdateChargeState(rowRef)
                 EHF.UpdateDesaturation(rowRef)
             else
+                local sid = rowRef._cdFedID
+                if sid ~= nil and not issecretvalue(sid) then EHF.cdVerdict[sid] = false end
+                rowRef._cdRun = false
                 if rowRef.activeCdSlide then
                     EHF.DetachPastSlide(rowRef.activeCdSlide)
                     rowRef.activeCdSlide = nil
@@ -1470,8 +1503,8 @@ function EHF.FeedChargeBarTimers(row)
     if not row.isChargeSpell or not row.depletedWrapper then return end
 
     if row.baseSpellID then
-        local ovOk, ovID = pcall(C_Spell.GetOverrideSpell, ns.RowRankID(row.cooldownID, row.baseSpellID))
-        if ovOk and ovID and ovID ~= 0 then row.spellID = ovID end
+        local ovID = ns.RowSpellFor(row.cooldownID, row.baseSpellID)
+        if ovID then row.spellID = ovID end
     end
 
     local chargeOk, chargeDurObj = pcall(C_Spell.GetSpellChargeDuration, row.spellID)
@@ -1511,7 +1544,7 @@ function EHF.FeedChargeBarTimers(row)
         row.normalChargeBar:SetValue(0)
     end
     if ns.RecCharge then
-        ns.RecCharge(row, recharging, row.hidden_cd and row.hidden_cd:IsShown(), timed)
+        ns.RecCharge(row, recharging, ns.PlainShown(row.hidden_cd), timed)
     end
 
     if row.middleLanes and row.maxCharges and row.maxCharges > 2 then
@@ -1775,6 +1808,19 @@ local function CreateCooldownBar(spellID, index)
     row.gcdBar:SetFrameLevel(row:GetFrameLevel() + 7)
     row.gcdBar:Hide()
 
+    -- Swing overlays (Forever): melee and ranged, one level under the GCD. They take the GCD
+    -- bar's rectangle, so every relayout and height change of the GCD bar moves them too.
+    if ns.Swing_OverlayUpdate then
+        row.swingMeleeBar = CreateStatusBar(row)
+        row.swingRangedBar = CreateStatusBar(row)
+        for k = 1, 2 do
+            local ob = k == 1 and row.swingMeleeBar or row.swingRangedBar
+            ob:SetAllPoints(row.gcdBar)
+            ob:SetFrameLevel(row:GetFrameLevel() + 6)
+            ob:Hide()
+        end
+    end
+
     -- GCD spark
     row.gcdSpark = row.gcdBar:CreateTexture(nil, "OVERLAY", nil, 5)
     row.gcdSpark:SetSnapToPixelGrid(false)
@@ -1825,7 +1871,16 @@ end
 function EHF.ResizeContainer()
     local numBars = #cooldownBars
     if numBars == 0 then
-        EH_Parent:SetHeight(CONFIG.paddingTop + CONFIG.paddingBottom)
+        local content = 0
+        if ns.Swing_LayoutRows then
+            if (ns.Swing_RowCount and ns.Swing_RowCount() or 0) > 0 then
+                content = ns.Swing_LayoutRows(ns.Swing_LayoutRows(0, CONFIG.height, "top"),
+                    CONFIG.height, "bottom") - CONFIG.spacing
+            else
+                ns.Swing_LayoutRows(nil)
+            end
+        end
+        EH_Parent:SetHeight(CONFIG.paddingTop + content + CONFIG.paddingBottom)
         return
     end
 
@@ -1835,13 +1890,16 @@ function EHF.ResizeContainer()
     if useStatic then
         EH_Parent:SetHeight(CONFIG.staticHeight)
         local availableHeight = CONFIG.staticHeight - CONFIG.paddingTop - CONFIG.paddingBottom
-        barHeight = (availableHeight - (CONFIG.spacing * (numBars - 1))) / numBars
+        -- Each half height swing row counts as half a bar plus one spacing.
+        local swingN = ns.Swing_RowCount and ns.Swing_RowCount() or 0
+        barHeight = (availableHeight - (CONFIG.spacing * (numBars - 1 + swingN))) / (numBars + 0.5 * swingN)
         barHeight = math.max(barHeight, 4)
     else
         barHeight = CONFIG.height
     end
 
     local yOff = 0
+    if ns.Swing_LayoutRows then yOff = ns.Swing_LayoutRows(yOff, barHeight, "top") end
     for i, row in ipairs(cooldownBars) do
         local rowHeight = barHeight
         if not useStatic and row.isExtras and CONFIG.extrasHeight then
@@ -1969,6 +2027,7 @@ function EHF.ResizeContainer()
         row:SetPoint("TOPLEFT", EH_Parent, "TOPLEFT", CONFIG.paddingLeft, -CONFIG.paddingTop - yOff)
         yOff = yOff + rowHeight + CONFIG.spacing
     end
+    if ns.Swing_LayoutRows then yOff = ns.Swing_LayoutRows(yOff, barHeight, "bottom") end
 
     if not useStatic then
         local contentHeight = yOff > 0 and (yOff - CONFIG.spacing) or 0
@@ -2379,15 +2438,12 @@ local function MirrorECMState(row, cooldownViewerFrames)
     
     -- Resolve current spellID via GetOverrideSpell.
     if row.baseSpellID then
-        local overrideOk, overrideID = pcall(C_Spell.GetOverrideSpell,
-            ns.RowRankID(row.cooldownID, row.baseSpellID))
-        if overrideOk and overrideID and overrideID ~= row.spellID then
+        local overrideID = ns.RowSpellFor(row.cooldownID, row.baseSpellID)
+        if overrideID and overrideID ~= row.spellID then
             row.spellID = overrideID
-            -- SpellID changed; re-check glow for the new identity
-            if C_SpellActivationOverlay and C_SpellActivationOverlay.IsSpellOverlayed then
-                local gOk, isOverlayed = pcall(C_SpellActivationOverlay.IsSpellOverlayed, overrideID)
-                if gOk then HandleProcGlow(row, isOverlayed) end
-            end
+            -- SpellID changed; re-check the proc for the new identity (nil: could not read).
+            local on = ns.ProcActive(overrideID)
+            if on ~= nil then HandleProcGlow(row, on) end
         end
     end
 
@@ -2475,6 +2531,85 @@ ns.NoteRuneCast = function(spellID)
     if ok and baseID and t[baseID] then runeCastAt[baseID] = GetTime() end
 end
 
+-- isActive and isOnGCD are NeverSecret; GetSpellCooldown takes a secret id (bag items).
+local function CdFlags(spellID)
+    if spellID == nil then return nil, nil end
+    local ok, info = pcall(C_Spell.GetSpellCooldown, spellID)
+    if not ok or not info then return nil, nil end
+    local active, onGcd = info.isActive, info.isOnGCD
+    if active ~= nil and issecretvalue(active) then active = nil end
+    if onGcd ~= nil and issecretvalue(onGcd) then onGcd = nil end
+    return active, onGcd
+end
+
+-- GCD-free "real cooldown running" per spell id, so a row that swaps to its override
+-- (Trueshot to Moonlight Chakram and back) reads the answer for the spell it now shows.
+-- Secret ids (bag items in combat) cannot key a table and keep it on the row.
+EHF.cdVerdict = {}
+
+local function SetVerdict(row, spellID, v, src)
+    if spellID ~= nil and not issecretvalue(spellID) then EHF.cdVerdict[spellID] = v end
+    if ns.RecCdRow and row._cdRun ~= v then ns.RecCdRow(row, spellID, v, src) end
+    row._cdRun = v
+end
+
+local function GetVerdict(row, spellID)
+    if spellID ~= nil and not issecretvalue(spellID) then return EHF.cdVerdict[spellID] end
+    return row._cdRun
+end
+
+-- Real cooldown (not the GCD) running: plain IsShown(), else the verdict EHF.SampleCdVerdicts
+-- took at SPELL_UPDATE_COOLDOWN; between events only an ended cooldown changes it.
+function EHF.RowCdRunning(row, spellID)
+    local shown = ns.PlainShown(row.hidden_cd)
+    if shown ~= nil then
+        SetVerdict(row, spellID, shown, "plain")
+        return shown
+    end
+    local v = GetVerdict(row, spellID)
+    local active = CdFlags(spellID)
+    if active == false then
+        v = false
+    elseif active == true and not gcdActive and v == nil then
+        v = true
+    end
+    v = v == true
+    SetVerdict(row, spellID, v, "flags")
+    return v
+end
+
+local function SampleOne(row, spellID)
+    local active, onGcd = CdFlags(spellID)
+    if active == nil then return end
+    local v = (active and onGcd ~= true) and true or false
+    if spellID ~= nil and not issecretvalue(spellID) then
+        EHF.cdVerdict[spellID] = v
+    else
+        SetVerdict(row, spellID, v, "event")
+    end
+end
+
+-- isOnGCD is trustworthy only while handling SPELL_UPDATE_COOLDOWN, so the verdict is taken
+-- here, unthrottled: the row's id, its base, and the base's override read fresh now.
+function EHF.SampleCdVerdicts()
+    -- Ids a row no longer shows are re-read too, so an old answer never outlives its spell.
+    for sid in pairs(EHF.cdVerdict) do
+        local active, onGcd = CdFlags(sid)
+        if active ~= nil then EHF.cdVerdict[sid] = (active and onGcd ~= true) and true or false end
+    end
+    for _, row in ipairs(cooldownBars) do
+        if not row.isChargeSpell and not row._equipSlot and row.extrasType ~= "custom" then
+            SampleOne(row, ResolveCooldownSpellID(row))
+            local base = row.baseSpellID
+            if base and base ~= row.spellID then SampleOne(row, base) end
+            if base then
+                local ov = ns.RowSpellFor(row.cooldownID, base)
+                if ov and ov ~= row.spellID and ov ~= base then SampleOne(row, ov) end
+            end
+        end
+    end
+end
+
 local function UpdateRowCooldown(row)
     if row.isChargeSpell then return end
     if row.extrasType == "custom" then return end
@@ -2485,7 +2620,7 @@ local function UpdateRowCooldown(row)
         local itemDur, readable = ns.ItemCooldownDurObj(row._equipSlot)
         if not readable then return end
         FeedHiddenCooldown(row, "cd", itemDur)
-        if itemDur and row.hidden_cd and row.hidden_cd:IsShown() then
+        if itemDur and row.hidden_cd and EHF.RowCdRunning(row, nil) then
             row.activeCooldown = itemDur
             if not row.cdBar:IsShown() then row.cdBar:Show() end
             if CONFIG.reactiveIcons and not CONFIG.hideIcons and row.cooldownFrame
@@ -2538,10 +2673,11 @@ local function UpdateRowCooldown(row)
     -- A failed read is UNKNOWN, not "no cooldown". Feeding nil would clear hidden_cd.
     if not successCD then return end
 
-    -- Zero-span clears hidden_cd; IsShown() then gates the bar.
+    -- Zero-span clears hidden_cd; its shown state then gates the bar.
     FeedHiddenCooldown(row, "cd", cdDurObj)
+    row._cdFedID = cdSpellID
 
-    if successCD and cdDurObj and row.hidden_cd and row.hidden_cd:IsShown() then
+    if successCD and cdDurObj and row.hidden_cd and EHF.RowCdRunning(row, cdSpellID) then
         row.activeCooldown = cdDurObj
         if not row.cdBar:IsShown() then row.cdBar:Show() end
 
@@ -2590,15 +2726,15 @@ local _thirdBuffEntry = {}
 -- One row per buff lane. Values are literal field names; never a secret key.
 local BUFF_LANES = {
     { entry = _primaryBuffEntry, bar = "buffBar",        timer = "buff",
-      dur = "activeBuffDuration",        mirror = "_auraMirrorCdID",
+      dur = "activeBuffDuration",        mirror = "_auraMirrorCdID",       ends = "_windowEndsBuff",
       color = "resolvedBuffColor",       tracked = "trackedBuffAuraInstanceID",
       slide = "activeBuffSlide",         pastClip = "pastBuffClip" },
     { entry = _overlayBuffEntry, bar = "buffBarOverlay", timer = "overlay",
-      dur = "activeBuffOverlayDuration", mirror = "_auraMirrorCdIDOverlay",
+      dur = "activeBuffOverlayDuration", mirror = "_auraMirrorCdIDOverlay", ends = "_windowEndsOverlay",
       color = "resolvedOverlayColor",    tracked = "trackedOverlayAuraInstanceID",
       slide = "activeOverlaySlide",      pastClip = "pastOverlayClip" },
     { entry = _thirdBuffEntry,   bar = "buffBarThird",   timer = "third",
-      dur = "activeBuffThirdDuration",   mirror = "_auraMirrorCdIDThird",
+      dur = "activeBuffThirdDuration",   mirror = "_auraMirrorCdIDThird",   ends = "_windowEndsThird",
       color = "resolvedThirdColor",      tracked = "trackedThirdAuraInstanceID",
       slide = "activeThirdSlide",        pastClip = "pastThirdClip" },
 }
@@ -2638,6 +2774,7 @@ end
 local function UpdateSecondaryLane(row, buffEntry, lane)
     local bar = row[lane.bar]
     if not bar then return end
+    row[lane.ends] = buffEntry and buffEntry.reactiveEnds or nil
 
     if not buffEntry then
         bar:Hide()
@@ -2659,7 +2796,7 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
 
     -- Glow lanes and user timers: no frame to resolve.
     local kind, payload
-    if buffEntry.glowLane then
+    if buffEntry.glowLane or buffEntry.namedPermanent then
         kind = "permanent"
     elseif buffEntry.timerDurObj then
         kind, payload = "durobj", buffEntry.timerDurObj
@@ -2677,11 +2814,11 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
             row[lastPtr] = true
         end
     elseif kind then
+        if not bar:IsShown() or (buffEntry.reactiveWindow and row[lastPtr] == true) then bar:SetValue(0) end
         row[lane.dur] = (kind == "durobj") and payload or nil
         row[lane.mirror] = (kind == "mirror") and buffEntry.frame.cooldownID or nil
         FeedHiddenCooldown(row, lane.timer, row[lane.dur])
         row[lane.tracked] = buffEntry.frame and buffEntry.frame.auraInstanceID or nil
-        if not bar:IsShown() then bar:SetValue(0) end
         bar:Show()
     else
         bar:Hide()
@@ -2693,6 +2830,7 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
     end
     if ns.RecLane then
         local route = not kind and "unresolved" or buffEntry.glowLane and "glow"
+            or buffEntry.namedPermanent and "byname" or buffEntry.reactiveWindow and "window"
             or buffEntry.timerDurObj and "timer" or kind
         ns.RecLane(row, lane.timer, route, buffEntry.frame)
     end
@@ -2842,6 +2980,29 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
         end
     end
 
+    -- Forever: an entry that names a passive never goes live while a same-name buff
+    -- is up on the player. The buff's presence draws the lane full.
+    if mappings and ns.IS_FOREVER and AC.PermanentByCooldownName then
+        for mapIdx, mapData in ipairs(mappings) do
+            if mapIdx <= 3 and not _buffLanes[mapIdx] and mapData.buffCooldownIDs
+                and mapData.unit ~= "target" then
+                for _, mappedID in ipairs(mapData.buffCooldownIDs) do
+                    if AC.PermanentByCooldownName(mappedID) then
+                        local e = BUFF_LANES[mapIdx].entry
+                        wipe(e)
+                        e.namedPermanent = true
+                        e.namedCdID = mappedID
+                        e.color = mapData.color or CONFIG.buffColor
+                        e.hasCustomColor = mapData.color ~= nil
+                        e.unit = "player"
+                        _buffLanes[mapIdx] = e
+                        break
+                    end
+                end
+            end
+        end
+    end
+
     -- Custom timer pass. Produced as a plain DurationObject so it travels the
     -- same path every other lane uses, which is what lets it work in all three.
     local customStarts = row._customTimerStart
@@ -2880,11 +3041,19 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
 
     -- Glow pass: a slot whose source is the ability's own activation glow.
     if mappings and row.isGlowing then
+        local window, windowEnds
+        if ns.ProcWindow then window, windowEnds = ns.ProcWindow(row.spellID) end
         for mapIdx, mapData in ipairs(mappings) do
-            if mapIdx <= 3 and not _buffLanes[mapIdx] and mapData.glowSource then
+            if mapIdx <= 3 and not _buffLanes[mapIdx] and mapData.glowSource and window ~= false then
                 local e = BUFF_LANES[mapIdx].entry
                 wipe(e)
-                e.glowLane = true
+                if window then
+                    e.timerDurObj = window
+                    e.reactiveWindow = true
+                    e.reactiveEnds = windowEnds
+                else
+                    e.glowLane = true
+                end
                 e.color = mapData.color or CONFIG.buffColor
                 e.hasCustomColor = mapData.color ~= nil
                 e.unit = "player"
@@ -2911,6 +3080,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
 
     -- A live potion window is checked first: a resolved lane on a potion row
     -- gives an empty mirror, which would hide the window's bar.
+    row._windowEndsBuff = primaryBuff and primaryBuff.reactiveEnds or nil
     local potionWindowLive = row._potionWindowExpiry and GetTime() < row._potionWindowExpiry
         and not (primaryBuff and primaryBuff.timerDurObj)
     local laneRoute = "none"
@@ -2925,7 +3095,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
         do
             -- Glow lanes and user timers: no frame to resolve.
             local fillKind, fillPayload, resolvedUnit
-            if primaryBuff.glowLane then
+            if primaryBuff.glowLane or primaryBuff.namedPermanent then
                 fillKind = "permanent"
             elseif primaryBuff.timerDurObj then
                 fillKind, fillPayload = "durobj", primaryBuff.timerDurObj
@@ -2937,6 +3107,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 primaryBuff.unit = resolvedUnit
             end
             laneRoute = not fillKind and "unresolved" or primaryBuff.glowLane and "glow"
+                or primaryBuff.namedPermanent and "byname" or primaryBuff.reactiveWindow and "window"
                 or primaryBuff.timerDurObj and "timer" or fillKind
             if fillKind == "permanent" then
                 -- Full bar, no animation
@@ -2972,7 +3143,8 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                     row.buffBar:SetAlpha(1.0)
                 end
 
-                if not row.buffBar:IsShown() then
+                if not row.buffBar:IsShown()
+                    or (primaryBuff.reactiveWindow and row.lastPtr_buff == true) then
                     row.buffBar:SetValue(0)
                 end
                 row.buffBar:Show()
@@ -3069,7 +3241,12 @@ function EHF.UpdateStackText(row, buffViewerFrames)
         return
     end
 
-    local appVal = AC.LiveApplications(buffViewerFrames[stackMapping.buffCooldownID])
+    local stackFrame = buffViewerFrames[stackMapping.buffCooldownID]
+    local appVal = AC.LiveApplications(stackFrame)
+    if appVal == nil and ns.IS_FOREVER and AC.ApplicationsByCooldownName then
+        appVal = AC.ApplicationsByCooldownName(stackMapping.buffCooldownID)
+    end
+    if ns.RecStackText then ns.RecStackText(row, stackMapping.buffCooldownID, stackFrame, appVal) end
     if appVal ~= nil then
         if bandText and bandText(row, stackMapping, appVal) then
             row.stackText:Hide()
@@ -3083,6 +3260,27 @@ function EHF.UpdateStackText(row, buffViewerFrames)
             row.stackText:Show()
         end
         return
+    end
+
+    -- Forever hides aura counts for all of combat; Blizzard's own count string passes
+    -- straight through to SetText. Blank at one stack, as Blizzard draws it.
+    if ns.IS_FOREVER and stackFrame and AC.FrameLive(stackFrame) then
+        local fs
+        if stackFrame.GetApplicationsFontString then
+            local gOk, got = pcall(stackFrame.GetApplicationsFontString, stackFrame)
+            if gOk then fs = got end
+        end
+        fs = fs or (stackFrame.Icon and stackFrame.Icon.Applications)
+            or (stackFrame.Applications and stackFrame.Applications.Applications)
+        local tOk, txt = false, nil
+        if fs and fs.GetText then tOk, txt = pcall(fs.GetText, fs) end
+        if tOk and txt ~= nil then
+            if hideBands then hideBands(row) end
+            row.stackText:SetText(txt)
+            row.stackText:SetTextColor(unpack(stackMapping.color or CONFIG.stackTextColor))
+            row.stackText:Show()
+            return
+        end
     end
 
     row.stackText:Hide()
@@ -3292,7 +3490,6 @@ local SEAM_GRACE = 0.25
 
 -- MEASURED: UseAction is the press. Colour is WHEN it landed; brightness is whether it
 -- was the one that actually got queued, which only dispatch can tell us.
--- See docs/press-marks.md.
 local function JudgePress()
     if not CONFIG.pressSpark or not ns.PressMarks_Push then return end
     local now = GetTime()
@@ -3350,6 +3547,12 @@ local function FillBuffLaneBar(row, lane, interp)
 
     local dur = row[lane.dur]
     if dur then
+        -- A Forever reactive window past its end draws nothing until it closes or goes full.
+        local stop = row[lane.ends]
+        if stop and GetTime() >= stop then
+            bar:Hide()
+            return
+        end
         local ok, val
         if BuffFillCurve then
             ok, val = pcall(dur.EvaluateRemainingDuration, dur, BuffFillCurve)
@@ -3416,7 +3619,8 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
 
             -- CD past slide
             if not row.isChargeSpell and row.hidden_cd then
-                local cdActive = row.hidden_cd:IsShown()
+                local cdActive = ns.PlainShown(row.hidden_cd)
+                if cdActive == nil then cdActive = row._cdRun == true end
                 if cdActive and not row.activeCdSlide then
                     row.activeCdSlide = EHF.SpawnPastSlide(row, row.pastCdClip, GetCooldownColor(row), row.cdBar.fullHeight or CONFIG.height, 0)
                 elseif not cdActive and row.activeCdSlide then
@@ -3474,7 +3678,10 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
                 end
 
                 -- Helper bar alpha
-                local isRecharging = row.hidden_charge and row.hidden_charge:IsShown()
+                local isRecharging = ns.PlainShown(row.hidden_charge)
+                if isRecharging == nil then
+                    isRecharging = cOk and cInfo and cInfo.isActive == true or false
+                end
                 row.depletedHelperBar:SetAlpha(isRecharging and 1 or 0)
                 if row.maxCharges and row.maxCharges > 2 then
                     if row.notDepletedHelperBar then
@@ -3544,11 +3751,11 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
             if row.cachedPandemicIcon and CONFIG.pandemicPulse then
                 -- The icon is pooled: once released it can be shown for another aura.
                 local ownOk, ownIcon = pcall(EHF.PandemicIconOf, row.cachedPandemicOwner)
-                local panOk, panShown = false, false
+                local panShown = false
                 if ownOk and ownIcon == row.cachedPandemicIcon then
-                    panOk, panShown = pcall(row.cachedPandemicIcon.IsShown, row.cachedPandemicIcon)
+                    panShown = ns.PlainShown(row.cachedPandemicIcon) == true
                 end
-                if panOk and panShown then
+                if panShown then
                     if not row.buffPandemicAnim:IsPlaying() then
                         row.buffPandemicAnim:Play()
                     end
@@ -3578,6 +3785,7 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
                 if row.queueSpark then row.queueSpark:Hide() end
                 if row.queueBar then row.queueBar:Hide() end
             end
+            if ns.Swing_OverlayUpdate then ns.Swing_OverlayUpdate(row, interp) end
 
             if ns.UpdateDotTicks then ns.UpdateDotTicks(row) end
 
@@ -3587,6 +3795,7 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
         UpdateCastSpark()
         UpdatePastSlides()
         if ns.PressMarks_Update then ns.PressMarks_Update() end
+        if ns.Swing_Update then ns.Swing_Update() end
 
         if not gcdActive then
             cachedGcdDurObj = nil
@@ -3608,11 +3817,11 @@ local function ResetBarState(bar)
     -- spell used to live here and would draw a phantom bar for the new one.
     bar._customTimerStart = nil
     bar._customTimerObj = nil
-    bar._tickSpellResolved = nil
-    bar._tickSpellID = nil
-    bar._tickCastAt = nil
-    bar._tickStart = nil
-    bar._tickEnd = nil
+    bar._tickSpellResolved, bar._tickSpellID, bar._tickCastAt = nil, nil, nil
+    bar._castIDs = nil
+    bar._tickStart, bar._tickEnd, bar._tickFromCast, bar._tickCastSpell = nil, nil, nil, nil
+    bar._tickPairCd, bar._tickLandAt, bar._tickTravel, bar._tickPairLive = nil, nil, nil, nil
+    bar._tickUnit, bar._tickLatchUnit, bar._tickLatchGUID = nil, nil, nil
     if type(bar.tickMarks) == "table" then
         for i = 1, #bar.tickMarks do
             if bar.tickMarks[i] then bar.tickMarks[i]:Hide() end
@@ -3620,6 +3829,7 @@ local function ResetBarState(bar)
     end
     bar.activeBuffOverlayDuration = nil
     bar.activeBuffThirdDuration = nil
+    bar._windowEndsBuff, bar._windowEndsOverlay, bar._windowEndsThird = nil, nil, nil
     bar.resolvedBuffColor = nil
     bar.resolvedOverlayColor = nil
     bar.resolvedThirdColor = nil
@@ -3632,7 +3842,7 @@ local function ResetBarState(bar)
 
     bar.lastChargeDurObj = nil
     bar.lastCdDurObj = nil
-    
+    bar._cdRun, bar._cdFedID = nil, nil
     bar.lastPtr_cd = nil
     bar.lastPtr_charge = nil
     bar.lastPtr_buff = nil
@@ -3648,6 +3858,7 @@ local function ResetBarState(bar)
     bar.isExtras = nil
     bar.extrasType = nil
     bar.extrasKey = nil
+    bar.rangeSpell = nil
     bar.trackedBuffAuraInstanceID = nil
     bar.trackedOverlayAuraInstanceID = nil
     bar.trackedThirdAuraInstanceID = nil
@@ -3770,19 +3981,14 @@ local function ConfigureBarForSpell(bar, spellID, cooldownID, index)
     bar._isMultiVariant = cdInfoOk and cdInfoData and cdInfoData.linkedSpellIDs and #cdInfoData.linkedSpellIDs > 1 or false
 
     -- Resolve override spell
-    local ovOk, ovID = pcall(C_Spell.GetOverrideSpell, ns.RowRankID(cooldownID, spellID))
-    if ovOk and ovID and ovID ~= spellID then
+    local ovID = ns.RowSpellFor(cooldownID, spellID)
+    if ovID and ovID ~= spellID then
         bar.spellID = ovID
     end
 
     -- Glow belongs to the spell, not the frame. Rows are pooled, so resync
     -- through HandleProcGlow, which owns the art; a flag alone leaves it lit.
-    if C_SpellActivationOverlay and C_SpellActivationOverlay.IsSpellOverlayed then
-        local gOk, isOverlayed = pcall(C_SpellActivationOverlay.IsSpellOverlayed, bar.spellID)
-        HandleProcGlow(bar, (gOk and isOverlayed) and true or false)
-    else
-        HandleProcGlow(bar, false)
-    end
+    HandleProcGlow(bar, ns.ProcActive(bar.spellID) == true)
 
     local isChargeSpell = false
     local chargeInfo = GetChargesWithOverride(bar.spellID, spellID)
@@ -4289,6 +4495,7 @@ function EHF.LoadEssentialCooldowns()
                 bar.isExtras = true
                 bar.extrasType = extra.type
                 bar.extrasKey = extra.key
+                bar.rangeSpell = isCustom and EHF.RangeSpellFor(extra.iconSpellID) or nil
                 bar.isChargeSpell = false
                 bar.maxCharges = 1
                 bar.hasCharges = false
@@ -4426,15 +4633,17 @@ end
 
 local function UpdateVisibility()
     if CONFIG.redshift then
-        EH_Parent:SetShown(InCombatLockdown() or ns.HasTarget())
+        EH_Parent:SetShown(ns.InCombat() or ns.HasShowTarget())
     else
         EH_Parent:Show()
     end
+    ns.visibilityApplied = true
 
     -- Called from here, not the same events: two frames taking one event have
     -- no defined order and the strip would read a stale state.
     if CONFIG.iconsEnabled and ns.Icons then ns.Icons.Layout() end
 end
+ns.UpdateVisibility = UpdateVisibility
 
 -- Events
 
@@ -4452,8 +4661,6 @@ EH_Parent:RegisterEvent("COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED")
 EH_Parent:RegisterEvent("UI_SCALE_CHANGED")
 EH_Parent:RegisterEvent("DISPLAY_SIZE_CHANGED")
 
-EH_Parent:RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW")
-EH_Parent:RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE")
 EH_Parent:RegisterEvent("SPELL_UPDATE_USABLE")
 EH_Parent:RegisterEvent("CURRENT_SPELL_CAST_CHANGED")
 EH_Parent:RegisterEvent("SPELL_RANGE_CHECK_UPDATE")
@@ -4478,6 +4685,7 @@ EH_Parent:RegisterUnitEvent("UNIT_AURA", "player", "target")
 EH_Parent:RegisterEvent("PLAYER_REGEN_DISABLED")
 EH_Parent:RegisterEvent("PLAYER_REGEN_ENABLED")
 EH_Parent:RegisterEvent("PLAYER_TARGET_CHANGED")
+EH_Parent:RegisterUnitEvent("UNIT_FACTION", "target")
 
 -- ECM visibility (per-viewer)
 local ecmFrameNames = {
@@ -4967,6 +5175,24 @@ end)
 local lastUnitAuraUpdate = 0
 local UNIT_AURA_THROTTLE = 0.1
 
+-- Procs (glow and Forever reactive windows) come from Procs.lua. The on edge and a window
+-- change repaint at once, a reactive off edge too; an overlay off edge only marks the lanes dirty.
+ns.OnProcChanged(function(spellID, on, source)
+    for _, row in ipairs(cooldownBars) do
+        if RowMatchesCastSpell(row, spellID) then
+            HandleProcGlow(row, on)
+            row._buffDirty = true
+        end
+    end
+    if on then
+        UpdateBars()
+        ScheduleDeferredUpdate(0)
+    elseif source == "reactive" then
+        UpdateBars()
+        ScheduleDeferredUpdate(0)
+    end
+end)
+
 EH_Parent:SetScript("OnEvent", function(self, event, ...)
     if event == "ADDON_LOADED" then
         local loadedAddon = ...
@@ -5029,7 +5255,7 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
             end
         end
 
-
+        if event == "SPELL_UPDATE_COOLDOWN" then EHF.SampleCdVerdicts() end
         UpdateBars()
 
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
@@ -5046,7 +5272,12 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
                 chargeHit = true
             end
             if row.cooldownID and own then
-                row._tickCastAt = GetTime()
+                if ns.RecRankCast and spellID ~= row.spellID then ns.RecRankCast(row, spellID) end
+                if not ns.CastArmsTicks or ns.CastArmsTicks(row, spellID) then
+                    row._tickCastAt, row._tickCastSpell = GetTime(), spellID
+                    if ns.RecTickTarget and ns.IS_FOREVER then ns.RecTickTarget(row) end
+                    if ns.TickNoteTarget then ns.TickNoteTarget(row) end
+                end
                 local m = CONFIG.buffMappings and CONFIG.buffMappings[row.cooldownID]
                 if m then
                     local now = GetTime()
@@ -5128,8 +5359,9 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
         if ns.IS_FOREVER then
             for _, row in ipairs(cooldownBars) do
                 if row.baseSpellID and row.cooldownID then
-                    local rOk, rID = pcall(C_Spell.GetOverrideSpell, ns.RowRankID(row.cooldownID, row.baseSpellID))
-                    if rOk and rID and rID ~= 0 and rID ~= row.spellID then
+                    row._castIDs = nil
+                    local rID = ns.RowSpellFor(row.cooldownID, row.baseSpellID)
+                    if rID and rID ~= row.spellID then
                         row.spellID = rID
                         ApplyRowDisplay(row, row.cooldownID)
                     end
@@ -5162,26 +5394,6 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
             ApplyLayoutToAllBars()
         end)
 
-    elseif event == "SPELL_ACTIVATION_OVERLAY_GLOW_SHOW" then
-        local spellID = ...
-        for _, row in ipairs(cooldownBars) do
-            if RowMatchesCastSpell(row, spellID) then
-                HandleProcGlow(row, true)
-                row._buffDirty = true
-            end
-        end
-        UpdateBars()
-        ScheduleDeferredUpdate(0)
-
-    elseif event == "SPELL_ACTIVATION_OVERLAY_GLOW_HIDE" then
-        local spellID = ...
-        for _, row in ipairs(cooldownBars) do
-            if RowMatchesCastSpell(row, spellID) then
-                HandleProcGlow(row, false)
-                row._buffDirty = true
-            end
-        end
-        
     elseif event == "COOLDOWN_VIEWER_SPELL_OVERRIDE_UPDATED" then
         -- An override can change at runtime, notably on a zone transition. Re-resolve
         -- display only; timing is re-read every pass anyway.
@@ -5193,8 +5405,11 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
                         and overrideSpellID ~= 0 then
                         row.spellID = overrideSpellID
                     else
-                        row.spellID = ns.RowRankID(row.cooldownID, baseSpellID)
+                        row.spellID = ns.IS_FOREVER and ns.RowSpellFor(row.cooldownID, baseSpellID)
+                            or ns.RowRankID(row.cooldownID, baseSpellID)
                     end
+                    row._castIDs = nil
+                    HandleProcGlow(row, ns.ProcActive(row.spellID) == true)
                     ApplyRowDisplay(row, row.cooldownID)
                 end
             end
@@ -5210,7 +5425,7 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
     elseif event == "SPELL_RANGE_CHECK_UPDATE" then
         local spellID = ...
         for _, row in ipairs(cooldownBars) do
-            if RowMatchesCastSpell(row, spellID) then
+            if RowMatchesCastSpell(row, spellID) or row.rangeSpell then
                 UpdateIconState(row)
             end
         end
@@ -5308,7 +5523,11 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
             end
         end
         
+    elseif event == "UNIT_FACTION" then
+        if CONFIG.hideFriendlyTarget then UpdateVisibility() end
+
     elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
+        ns.combatStarting = (event == "PLAYER_REGEN_DISABLED")
         UpdateVisibility()
         
         if event == "PLAYER_REGEN_ENABLED" then
@@ -5367,9 +5586,12 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
         end
 
     elseif event == "PLAYER_TARGET_CHANGED" then
+        ns.lastTargetSwap = GetTime()
+        if ns.TickTargetSwap then ns.TickTargetSwap(cooldownBars) end
         -- Clear pandemic icon refs so OnUpdate doesn't poll stale target frames
         for _, row in ipairs(cooldownBars) do
             row.cachedPandemicIcon = nil
+            if row.rangeSpell then EHF.UpdateCustomRange(row) end
         end
         lastUnitAuraUpdate = 0
         UpdateBars()
@@ -5382,6 +5604,54 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
 
     end
 end)
+
+-- Toggle side effects, shared by the settings panel and the slash commands.
+
+function ns.ApplyReactiveIcons()
+    if not CONFIG.reactiveIcons then
+        for _, row in ipairs(cooldownBars) do
+            if row.cooldownFrame then row.cooldownFrame:Hide() end
+            if row.innerGlowAnim then row.innerGlowAnim:Stop() end
+            if row.glowAnim then row.glowAnim:Stop() end
+            if row.iconGlow then row.iconGlow:Hide() end
+            if row.innerGlow then row.innerGlow:SetAlpha(0) end
+            if row.iconBorder then row.iconBorder:SetColorTexture(0, 0, 0, 1) end
+            row.lastCdDurObj = nil
+            row.lastChargeDurObj = nil
+        end
+    else
+        -- A proc already running while it was off has no event coming to light it.
+        for _, row in ipairs(cooldownBars) do
+            if row.isGlowing then HandleProcGlow(row, true) end
+        end
+    end
+    UpdateAllIconStates()
+end
+
+-- A slash command changes a setting the panel also shows; repaint both tabs that carry it.
+function ns.RefreshToggleBoxes()
+    if ns.RefreshTogglesTab then ns.RefreshTogglesTab() end
+    if ns.RefreshDisplayTab then ns.RefreshDisplayTab() end
+end
+
+function ns.ApplyDesaturation()
+    if not CONFIG.desaturateOnCooldown then
+        for _, row in ipairs(cooldownBars) do
+            row.icon:SetDesaturation(0)
+        end
+    end
+    UpdateBars()
+end
+
+function ns.ApplyPandemicPulse()
+    if CONFIG.pandemicPulse then return end
+    for _, row in ipairs(cooldownBars) do
+        if row.buffPandemicAnim and row.buffPandemicAnim:IsPlaying() then
+            row.buffPandemicAnim:Stop()
+            row.buffBar:SetAlpha(1.0)
+        end
+    end
+end
 
 -- Slash commands
 
@@ -5443,18 +5713,9 @@ SlashCmdList["INFALL"] = function(msg)
             print("|cff00ff00[Infall]|r Reactive icons: |cff00ff00ENABLED|r (icons change colour)")
         else
             print("|cff00ff00[Infall]|r Reactive icons: |cffff0000DISABLED|r (icons stay coloured)")
-            for _, row in ipairs(cooldownBars) do
-                if row.cooldownFrame then row.cooldownFrame:Hide() end
-                if row.innerGlowAnim then row.innerGlowAnim:Stop() end
-                if row.glowAnim then row.glowAnim:Stop() end
-                if row.iconGlow then row.iconGlow:Hide() end
-                if row.innerGlow then row.innerGlow:SetAlpha(0) end
-                if row.iconBorder then row.iconBorder:SetColorTexture(0, 0, 0, 1) end
-                row.lastCdDurObj = nil
-                row.lastChargeDurObj = nil
-            end
         end
-        UpdateAllIconStates()
+        ns.ApplyReactiveIcons()
+        ns.RefreshToggleBoxes()
         
     elseif msg == "desat" or msg == "desaturate" then
         CONFIG.desaturateOnCooldown = not CONFIG.desaturateOnCooldown
@@ -5465,24 +5726,32 @@ SlashCmdList["INFALL"] = function(msg)
         else
             print("|cff00ff00[Infall]|r Cooldown desaturation: |cffff0000DISABLED|r (icons stay coloured on cooldown)")
         end
-        if not CONFIG.desaturateOnCooldown then
-            for _, row in ipairs(cooldownBars) do
-                row.icon:SetDesaturation(0)
-            end
-        end
-        UpdateBars()
+        ns.ApplyDesaturation()
+        ns.RefreshToggleBoxes()
         
     elseif msg == "redshift" or msg == "rs" then
         CONFIG.redshift = not CONFIG.redshift
         if ns.SaveCurrentProfile then ns.SaveCurrentProfile() end
         
         if CONFIG.redshift then
-            print("|cff00ff00[Infall]|r Redshift: |cff00ff00ENABLED|r (hides when out of combat with no target)")
+            print("|cff00ff00[Infall]|r Redshift: |cff00ff00ON|r (hides out of combat with no target)")
         else
-            print("|cff00ff00[Infall]|r Redshift: |cffff0000DISABLED|r (always visible)")
+            print("|cff00ff00[Infall]|r Redshift: |cffff0000OFF|r (always on screen)")
         end
         UpdateVisibility()
-        
+        ns.RefreshToggleBoxes()
+
+    elseif msg == "friendly" then
+        CONFIG.hideFriendlyTarget = not CONFIG.hideFriendlyTarget
+        if ns.SaveCurrentProfile then ns.SaveCurrentProfile() end
+        if CONFIG.hideFriendlyTarget then
+            print("|cff00ff00[Infall]|r Hide on Friendly Targets: |cff00ff00ON|r (with Redshift, a friendly target out of combat counts as no target)")
+        else
+            print("|cff00ff00[Infall]|r Hide on Friendly Targets: |cffff0000OFF|r")
+        end
+        UpdateVisibility()
+        ns.RefreshToggleBoxes()
+
     elseif msg == "pandemic" or msg == "pan" then
         CONFIG.pandemicPulse = not CONFIG.pandemicPulse
         if ns.SaveCurrentProfile then ns.SaveCurrentProfile() end
@@ -5491,13 +5760,9 @@ SlashCmdList["INFALL"] = function(msg)
             print("|cff00ff00[Infall]|r Pandemic pulse: |cff00ff00ENABLED|r (target debuffs pulse in refresh window)")
         else
             print("|cff00ff00[Infall]|r Pandemic pulse: |cffff0000DISABLED|r (no pandemic indicator)")
-            for _, row in ipairs(cooldownBars) do
-                if row.buffPandemicAnim and row.buffPandemicAnim:IsPlaying() then
-                    row.buffPandemicAnim:Stop()
-                    row.buffBar:SetAlpha(1.0)
-                end
-            end
         end
+        ns.ApplyPandemicPulse()
+        ns.RefreshToggleBoxes()
         
     elseif msg == "castbar" or msg == "cast" then
         if InCombatLockdown() then
@@ -5845,7 +6110,8 @@ SlashCmdList["INFALL"] = function(msg)
         print("|cff00ff00  Feature toggles|r (saved to your profile):")
         print("  /infall reactive - Toggle reactive icon colouring")
         print("  /infall desat - Toggle cooldown desaturation")
-        print("  /infall redshift - Toggle Redshift (hide when out of combat with no target)")
+        print("  /infall redshift - Toggle Redshift (hide out of combat with no target)")
+        print("  /infall friendly - Toggle Hide on Friendly Targets (Redshift treats a friendly target as none)")
         print("  /infall pandemic - Toggle pandemic pulse (target debuffs pulse in refresh window)")
         print("  /infall castbar - Toggle Blizzard cast bar visibility")
         print("  /infall ecm - Toggle Blizzard cooldown viewer visibility")
@@ -5999,8 +6265,8 @@ local function CreateSIPip(parent, index, indicatorConfig, settings)
         pip = CreateFrame("Frame", nil, parent)
     end
 
-    -- Real pixels, not UI units. Matches the timeline markers, which were the same
-    -- bug: a UI unit is wider than a pixel on any high resolution display.
+    -- Real pixels, not UI units, the same as the timeline markers: a UI unit is wider
+    -- than a pixel on any high resolution display.
     local bs = (settings.borderSize or 0) * ns.OnePxForFrame(pip)
 
     local bc = settings.borderColor or CONFIG.bordercolor or {0, 0, 0, 1}
@@ -6253,6 +6519,18 @@ local function SyncStackLayout()
         local insertAt = math.max(1, math.min(rbRow.order or (#targetRows + 1), #targetRows + 1))
         table.insert(targetRows, insertAt, rbRow)
     end
+    if ns.GetSwingStripRows then
+        -- Swing strips sit outermost: last on the bottom edge, first on the top edge.
+        for _, sw in ipairs(ns.GetSwingStripRows()) do
+            if sw.position == "TOP" then
+                if stackContainerTop then sw.frame:SetParent(stackContainerTop) end
+                table.insert(topRows, 1, sw)
+            else
+                if stackContainerBottom then sw.frame:SetParent(stackContainerBottom) end
+                bottomRows[#bottomRows + 1] = sw
+            end
+        end
+    end
 
     LayoutContainer(stackContainerTop, topRows, false)
     LayoutContainer(stackContainerBottom, bottomRows, true)
@@ -6435,6 +6713,9 @@ function EHF.UpdateAllSIPips()
                 if ok then applications = power end
             elseif config.cooldownID then
                 local appVal = AC.LiveApplications(ResolveBuffFrame(config.cooldownID))
+                if appVal == nil and ns.IS_FOREVER and AC.ApplicationsByCooldownName then
+                    appVal = AC.ApplicationsByCooldownName(config.cooldownID)
+                end
                 if appVal ~= nil then
                     applications = appVal
                 end
@@ -6528,7 +6809,8 @@ end
 local function BuildSIIndicators()
     WipeSIIndicators()
 
-    local hasRB = CONFIG.resourceBar and CONFIG.resourceBar.enabled
+    local hasRB = (CONFIG.resourceBar and CONFIG.resourceBar.enabled)
+        or (ns.SwingStripWanted and ns.SwingStripWanted())
     if not CONFIG.stackIndicators and not hasRB then
         siIsBuilt = false
         return
@@ -6655,7 +6937,8 @@ siEventFrame:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
 siEventFrame:SetScript("OnEvent", function(self, event)
     if event == "PLAYER_ENTERING_WORLD" then
         C_Timer.After(2.5, function()
-            if CONFIG.stackIndicators or (CONFIG.resourceBar and CONFIG.resourceBar.enabled) then
+            if CONFIG.stackIndicators or (CONFIG.resourceBar and CONFIG.resourceBar.enabled)
+                or (ns.SwingStripWanted and ns.SwingStripWanted()) then
                 BuildSIIndicators()
                 EHF.UpdateAllSIPips()
             end

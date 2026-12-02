@@ -23,7 +23,7 @@ local CONTAINER_DEFAULTS = {
     zoom    = 0.08,        -- border trim, applied on the short axis and cropped
 
     -- Whole-container alpha by situation, multiplying with each icon's state
-    -- alpha. Idle at 0 is redshift. Defaults reproduce the old behaviour.
+    -- alpha. Idle at 0 is redshift.
     alphaCombat = 1,
     alphaTarget = 1,
     alphaIdle   = 0,
@@ -333,8 +333,8 @@ ICON.MigrateContainers = MigrateContainers
 
 -- Any target, matching what redshift keys on.
 local function ContextAlpha(cfg)
-    if InCombatLockdown() then return cfg.alphaCombat or 1 end
-    if ns.HasTarget() then return cfg.alphaTarget or 1 end
+    if ns.InCombat() then return cfg.alphaCombat or 1 end
+    if ns.HasShowTarget() then return cfg.alphaTarget or 1 end
     return cfg.alphaIdle or 0
 end
 
@@ -353,8 +353,10 @@ local function ResolveEntry(cooldownID)
     if not ok or not info then return nil, nil, nil end
 
     local base = info.spellID
-    local live = (ns.IS_FOREVER and ns.RankID(info, nil)) or info.overrideTooltipSpellID
-        or info.overrideSpellID or base
+    local live = info.overrideTooltipSpellID or info.overrideSpellID or base
+    if ns.IS_FOREVER then
+        live = (ns.ForeverSpellFor and ns.ForeverSpellFor(info, live)) or ns.RankID(info, live)
+    end
     -- A bag item has no spellID; the category reports whichever item last
     -- started a cooldown there. That id is secret in any combat. It still drives
     -- a sweep, but can never key a table or be compared.
@@ -392,6 +394,26 @@ local function ActiveBuffFrame(cooldownID, baseSpellID)
         end
     end
     return fallback, fallbackID
+end
+
+-- Forever: an entry naming a passive never goes live while its same-name buff is up.
+-- The entry itself counts, so an icon for the buff entry works unpaired.
+local function NamedBuffCdID(cooldownID, baseSpellID)
+    local AC = ns.AuraCompat
+    if not (AC and AC.ApplicationsByCooldownName) then return nil end
+    if cooldownID and AC.ApplicationsByCooldownName(cooldownID) ~= nil then return cooldownID end
+    local maps = CONFIG.buffMappings
+        and (CONFIG.buffMappings[cooldownID]
+             or (baseSpellID and CONFIG.buffMappings[baseSpellID]))
+    if not maps then return nil end
+    for _, mapData in ipairs(maps) do
+        if mapData.unit ~= "target" then
+            for _, bcd in ipairs(mapData.buffCooldownIDs or {}) do
+                if AC.ApplicationsByCooldownName(bcd) ~= nil then return bcd end
+            end
+        end
+    end
+    return nil
 end
 
 -- Frames
@@ -551,7 +573,7 @@ local function HideContainer(key)
     end
 end
 
-local function CountValue(spellID, buffFrame)
+local function CountValue(spellID, buffFrame, namedCdID)
     if spellID then
         local ok, info = pcall(C_Spell.GetSpellCharges, spellID)
         if ok and info and info.maxCharges ~= nil
@@ -567,15 +589,15 @@ local function CountValue(spellID, buffFrame)
         if n ~= nil and issecretvalue(n) then return ns.TruncateZero(n) end
         if n ~= nil and n >= 1 then return n end
     end
+    if namedCdID and AC and AC.ApplicationsByCooldownName then
+        local n = AC.ApplicationsByCooldownName(namedCdID)
+        if n ~= nil and n >= 1 then return n end
+    end
     return nil
 end
 
 local function IsGlowing(spellID)
-    if not spellID then return false end
-    local api = C_SpellActivationOverlay
-    if not api or not api.IsSpellOverlayed then return false end
-    local ok, overlayed = pcall(api.IsSpellOverlayed, spellID)
-    return (ok and overlayed and not issecretvalue(overlayed)) and true or false
+    return spellID ~= nil and ns.ProcActive(spellID) == true
 end
 
 -- Paint
@@ -598,7 +620,7 @@ local usableState = {}     -- [spellID] = true while the game reports the spell 
 -- Expiry does NOT need an event. The cached flag answers "is this a real cooldown
 -- rather than the GCD"; ic.cd:IsShown() answers "is it still running", live and
 -- free. Neither question is asked of the wrong source.
-local trackedSpells = {}   -- [spellID] = true, every spell the strip is drawing
+local trackedSpells = {}   -- [spellID] = baseSpellID (or the spellID), every spell the strip is drawing
 local cdState = {}         -- [spellID] = true when a real, non-GCD cooldown runs
 local chargeState = {}     -- [spellID] = isActive, or nil when not a charge spell
 
@@ -607,12 +629,46 @@ local chargeState = {}     -- [spellID] = isActive, or nil when not a charge spe
 local CD_TRUSTED = { SPELL_UPDATE_COOLDOWN = true, PLAYER_ENTERING_WORLD = true,
     COOLDOWN_VIEWER_DATA_LOADED = true, TRAIT_CONFIG_UPDATED = true }
 
-local function SampleSpell(sid, event)
-    if event == nil or CD_TRUSTED[event] then
+local GLOBAL_RECOVERY_CATEGORY = (Constants and Constants.SpellCooldownConsts
+    and Constants.SpellCooldownConsts.GLOBAL_RECOVERY_CATEGORY) or 133
+
+-- SPELL_UPDATE_COOLDOWN routing: a nil spellID or a GCD start (startRecoveryCategory 133)
+-- re-reads every spell, a named spell re-reads itself, anything else keeps the verdict.
+-- Returns the source label, or nil when this spell must not be re-read.
+local function CooldownRoute(sid, evSpell, evBase, evSRC)
+    if evSpell == nil or issecretvalue(evSpell)
+        or (evBase ~= nil and issecretvalue(evBase))
+        or (evSRC ~= nil and issecretvalue(evSRC)) then
+        return "all"
+    end
+    local base = trackedSpells[sid]
+    if evSpell == sid or evSpell == base or (evBase ~= nil and (evBase == sid or evBase == base)) then
+        return "spell"
+    end
+    -- An override removed before the event names the old id, which shares the base.
+    if trackedSpells[evSpell] ~= nil and trackedSpells[evSpell] == base then return "spell" end
+    if ns.IS_FOREVER and ns.SameSpellByName and ns.SameSpellByName(evSpell, sid) then return "spell" end
+    if evSRC == GLOBAL_RECOVERY_CATEGORY then return "gcd" end
+    return nil
+end
+
+local function SampleSpell(sid, event, evSpell, evBase, evSRC)
+    local source
+    if event == nil then
+        source = "track"
+    elseif event == "SPELL_UPDATE_COOLDOWN" then
+        -- An event naming another spell, outside a GCD start, keeps the verdict: the
+        -- game's own Cooldown Manager does not refresh on it either.
+        source = CooldownRoute(sid, evSpell, evBase, evSRC)
+    elseif CD_TRUSTED[event] then
+        source = "all"
+    end
+    if source then
         local ok, cd = pcall(C_Spell.GetSpellCooldown, sid)
-        local now = (ok and cd and cd.isActive and not cd.isOnGCD) and true or nil
-        if now ~= cdState[sid] and ns.Report and ns.Report.Log then
-            ns.Report.Log(string.format("cdsample %d %s on=%s", sid, tostring(event), now and "1" or "0"))
+        if not ok then cd = nil end
+        local now = (cd and cd.isActive and not cd.isOnGCD) and true or nil
+        if now ~= cdState[sid] and ns.RecCdSample then
+            ns.RecCdSample(sid, event, source, now, cd, evSpell, evSRC)
         end
         cdState[sid] = now
     end
@@ -627,14 +683,19 @@ local function SampleSpell(sid, event)
     end
 end
 
+local usableWhy = {}        -- [spellID] = "mana" or "other" while unusable; read by the icon log
+ns.IconUsableWhy = usableWhy
+
 local function SampleUsable(sid)
-    local ok, u = pcall(C_Spell.IsSpellUsable, sid)
+    local ok, u, noMana = pcall(C_Spell.IsSpellUsable, sid)
     usableState[sid] = (ok and u ~= nil and not issecretvalue(u) and u == false) and true or nil
+    usableWhy[sid] = usableState[sid]
+        and ((noMana ~= nil and not issecretvalue(noMana) and noMana) and "mana" or "other") or nil
 end
 
 -- Called from the event handler, before the paint is deferred.
-local function SampleTrackedSpells(event)
-    for sid in pairs(trackedSpells) do SampleSpell(sid, event) SampleUsable(sid) end
+local function SampleTrackedSpells(event, evSpell, evBase, evSRC)
+    for sid in pairs(trackedSpells) do SampleSpell(sid, event, evSpell, evBase, evSRC) SampleUsable(sid) end
 end
 
 local function SampleTrackedUsable()
@@ -642,6 +703,18 @@ local function SampleTrackedUsable()
 end
 
 -- Returns shown, live. `live` means something moves with no event behind it.
+-- A bag item's id reads secret in combat. GetSpellCooldown takes it, and isActive and
+-- isOnGCD are NeverSecret. nil when unreadable or no id.
+local function ItemCdOn(id)
+    if id == nil then return nil end
+    local ok, cd = pcall(C_Spell.GetSpellCooldown, id)
+    if not ok or not cd then return nil end
+    local act, gcd = cd.isActive, cd.isOnGCD
+    if act == nil or issecretvalue(act) then return nil end
+    if gcd ~= nil and issecretvalue(gcd) then gcd = nil end
+    return act and gcd ~= true
+end
+
 local function PaintIcon(ic, entry, cfg)
     -- spellID keys tables and drives comparisons, so it is nil for an item entry
     -- in combat. feedID is the same id without that guarantee: sweeps and usable
@@ -654,7 +727,7 @@ local function PaintIcon(ic, entry, cfg)
     -- One live read of the charge mechanic, shared by the feed below and the state
     -- chain. maxCharges is static and non-secret, so this is safe in an instance.
     if spellID and not trackedSpells[spellID] then
-        trackedSpells[spellID] = true
+        trackedSpells[spellID] = (baseSpellID ~= nil and not issecretvalue(baseSpellID)) and baseSpellID or spellID
         SampleSpell(spellID)
         SampleUsable(spellID)
     end
@@ -665,9 +738,19 @@ local function PaintIcon(ic, entry, cfg)
     local hasCharges = spellID ~= nil and chargeState[spellID] ~= nil
     local chargeActive = hasCharges and chargeState[spellID] == true
 
-    -- Feed the cooldown first: the state test reads this frame's IsShown().
-    -- Captured before the feed changes it.
-    local wasShown = ic.cd:IsShown()
+    -- Captured before the feed changes it. A secret shown state (secret duration fed)
+    -- falls back to the trusted cooldown sample, or an item's last plain reading.
+    local wasShown = ns.PlainShown(ic.cd)
+    if wasShown == nil then
+        if spellID then
+            wasShown = cdState[spellID] == true or chargeActive
+        else
+            wasShown = ItemCdOn(feedID)
+            if wasShown == nil then wasShown = ic._ehShown == true end
+        end
+    else
+        ic._ehShown = wasShown
+    end
     -- One reading for the whole paint: the throttle and both holds must agree on
     -- when "now" is, and three separate GetTime calls invite an off by a frame bug.
     local now = GetTime()
@@ -731,6 +814,8 @@ local function PaintIcon(ic, entry, cfg)
     end
 
     local buffFrame, buffCdID = ActiveBuffFrame(ICON.EntryID(entry), baseSpellID)
+    local namedCdID
+    if not buffFrame and ns.IS_FOREVER then namedCdID = NamedBuffCdID(ICON.EntryID(entry), baseSpellID) end
     local glowing = IsGlowing(spellID)
     -- Matched on the entry, never its cooldownID: the same ability can sit on
     -- several strips as separate entries, and previewing one must not force the others.
@@ -747,7 +832,23 @@ local function PaintIcon(ic, entry, cfg)
     local cdKnown = (spellID ~= nil and cdState[spellID] == true)
         or (spellID == nil and feedID ~= nil)
         or (info ~= nil and info.equipSlot ~= nil)
-    local spellOnCd = cdKnown and ic.cd:IsShown()
+    local spellOnCd = false
+    if cdKnown then
+        local shown = ns.PlainShown(ic.cd)
+        if shown ~= nil then
+            ic._ehShown = shown
+        elseif spellID then
+            -- cdState is the GCD-free verdict from a trusted event; a live isActive of
+            -- false means the cooldown has ended since.
+            local okL, live = pcall(C_Spell.GetSpellCooldown, spellID)
+            local act = okL and live and live.isActive
+            shown = act ~= nil and not issecretvalue(act) and act == true
+        else
+            shown = ItemCdOn(feedID)
+            if shown == nil then shown = ic._ehShown == true end
+        end
+        spellOnCd = shown
+    end
 
     -- A recharge in flight is not the same question as the spell's own cooldown running.
     local onCooldown = hasCharges and chargeActive or spellOnCd
@@ -755,7 +856,7 @@ local function PaintIcon(ic, entry, cfg)
 
 
     local state
-    if buffFrame then
+    if buffFrame or namedCdID then
         state = "buff"
     elseif onCooldown then
         -- The sweep is running. Recharging is the CHARGE case only: a spell with a
@@ -806,8 +907,8 @@ local function PaintIcon(ic, entry, cfg)
 
     -- Config data, never a secret.
     local _, tex
-    if state == "buff" and rules.buffIcon and buffCdID then
-        _, tex = ns.ResolveCooldownDisplay(buffCdID, nil)
+    if state == "buff" and rules.buffIcon and (buffCdID or namedCdID) then
+        _, tex = ns.ResolveCooldownDisplay(buffCdID or namedCdID, nil)
     elseif entry.cooldownID then
         _, tex = ns.ResolveCooldownDisplay(entry.cooldownID, info)
     else
@@ -865,8 +966,7 @@ local function PaintIcon(ic, entry, cfg)
         ic.durText:SetText("12")
         ic.durText:Show()
     elseif rules.timer and buffSweep and src then
-        local okShown, shown = pcall(src.IsShown, src)
-        if okShown and shown then
+        if ns.PlainShown(src) then
             local okText, text = pcall(src.GetText, src)
             if okText then
                 pcall(ic.durText.SetText, ic.durText, text)
@@ -885,7 +985,7 @@ local function PaintIcon(ic, entry, cfg)
     -- key here would overwrite the state rules used above.
     local countRules = RulesFor(entry, "count")
     if countRules.show then
-        local n = CountValue(spellID, buffFrame)
+        local n = CountValue(spellID, buffFrame, namedCdID)
         if n ~= nil then
             ApplyTextStyle(ic.countText, TextCfg(countRules), ic)
             pcall(ic.countText.SetText, ic.countText, n)
@@ -1158,13 +1258,17 @@ function ICON.Refresh()
         deferFrame = CreateFrame("Frame")
         deferFrame:Hide()
         deferFrame:SetScript("OnUpdate", RunDeferredPaint)
-        eventFrame:SetScript("OnEvent", function(_, event)
+        eventFrame:SetScript("OnEvent", function(_, event, a1, a2, _, a4)
             if REFEED_EVENTS[event] then
                 deferRefeed = true
                 -- Sampled HERE, synchronously inside the event, because isOnGCD is
                 -- only trustworthy while responding to it. The paint is a frame
                 -- later and must never read it itself.
-                SampleTrackedSpells(event)
+                if event == "SPELL_UPDATE_COOLDOWN" then
+                    SampleTrackedSpells(event, a1, a2, a4)
+                else
+                    SampleTrackedSpells(event)
+                end
             elseif event == "SPELL_UPDATE_USABLE" then
                 SampleTrackedUsable()
             end
@@ -1193,8 +1297,6 @@ function ICON.Refresh()
     -- to re-resolve. Bars get this through the same two events.
     eventFrame:RegisterEvent("COOLDOWN_VIEWER_DATA_LOADED")
     eventFrame:RegisterEvent("TRAIT_CONFIG_UPDATED")
-    eventFrame:RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW")
-    eventFrame:RegisterEvent("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE")
     eventFrame:RegisterEvent("UI_SCALE_CHANGED")
     eventFrame:RegisterEvent("DISPLAY_SIZE_CHANGED")
     eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
@@ -1206,3 +1308,8 @@ function ICON.Refresh()
 end
 
 ns.RefreshIcons = ICON.Refresh
+
+-- Procs (glow and Forever reactive windows) come from Procs.lua; the paint reads ProcActive.
+ns.OnProcChanged(function()
+    if CONFIG.iconsEnabled and CONFIG.iconContainers and #CONFIG.iconContainers > 0 then QueuePaint() end
+end)

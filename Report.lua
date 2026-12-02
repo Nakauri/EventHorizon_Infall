@@ -40,14 +40,35 @@ local function Readable(v)
     return tostring(v)
 end
 
--- One clock: wall time anchored once, advanced by GetTime, so lines never run backwards.
-local clockBase
-local function Stamp()
-    local now = GetTime()
+-- One clock: wall time advanced by GetTime. time() is whole seconds, so a frame waits for the
+-- second to turn over and re-anchors to within a frame (forward only), so stamps line up with
+-- the game's combat log to the millisecond.
+local clockBase, clockExact, clockFrame
+local function Calibrate()
+    if clockExact or clockFrame or not CreateFrame then return end
+    clockFrame = CreateFrame("Frame")
+    -- The turnover counts only between two consecutive frames: a frame after a loading
+    -- screen sees a second that turned over long ago (a 0.83 s offset, 12-01).
+    local last
+    clockFrame:SetScript("OnUpdate", function(self)
+        local s = time()
+        if last and s ~= last then
+            clockBase, clockExact = s - GetTime(), true
+            self:SetScript("OnUpdate", nil)
+        end
+        last = s
+    end)
+end
+local function StampAt(now, ms)
     clockBase = clockBase or (time() - now)
+    Calibrate()
     local t = clockBase + now
+    if ms then
+        return date("%H:%M:%S", math.floor(t)) .. string.format(".%03d", math.floor((t % 1) * 1000))
+    end
     return date("%H:%M:%S", math.floor(t)) .. string.format(".%02d", math.floor((t % 1) * 100))
 end
+local function Stamp() return StampAt(GetTime()) end
 
 local function SpellLabel(id)
     local ok, name = pcall(C_Spell.GetSpellName, id)
@@ -96,6 +117,34 @@ function ns.RecChargePast(row, lanes, ringN)
     if row._recCpSpell == row.spellID and row._recCpLanes == lanes then return end
     row._recCpSpell, row._recCpLanes = row.spellID, lanes
     R.Log(string.format("chargepast %s lanes=%d ringN=%d", SpellLabel(row.spellID), lanes, ringN or 0))
+end
+
+-- One line when a cooldown row's "real cooldown running" verdict changes; src says whether
+-- the hidden frame answered plainly or the NeverSecret flags decided.
+function ns.RecCdRow(row, sid, on, src)
+    if not logOn then return end
+    R.Log(string.format("cdrow %s run=%d src=%s combat=%d", SpellLabel(sid), on and 1 or 0,
+        Readable(src), InCombatLockdown() and 1 or 0))
+end
+
+-- One line when the icon strip's real cooldown verdict for a spell changes: which event
+-- routing decided it, the event's spell and start recovery category, and the raw fields.
+-- Each spell's last sample also rides on its next flash (a Concussive Shot blip lost it, 11-06).
+local lastCd = {}
+function ns.RecCdSample(sid, event, source, on, cd, evSpell, evSRC)
+    if not logOn then return end
+    local active, gcd, cat, rec, enabled = nil, nil, nil, nil, nil
+    if cd then
+        active, gcd, cat = cd.isActive, cd.isOnGCD, cd.activeCategory
+        rec, enabled = cd.timeUntilEndOfStartRecovery, cd.isEnabled
+    end
+    if sid ~= nil and not (issecretvalue and issecretvalue(sid)) then
+        lastCd[sid] = { GetTime(), string.format("src=%s on=%d ev=%s evsrc=%s gcd=%s", Readable(source),
+            on and 1 or 0, Readable(evSpell), Readable(evSRC), Readable(gcd)) }
+    end
+    R.Log(string.format("cdsample %s %s src=%s on=%d ev=%s evsrc=%s active=%s gcd=%s cat=%s rec=%s enabled=%s",
+        Readable(sid), Readable(event), Readable(source), on and 1 or 0, Readable(evSpell), Readable(evSRC),
+        Readable(active), Readable(gcd), Readable(cat), Readable(rec), Readable(enabled)))
 end
 
 -- One line per buff lane whenever its route or its Blizzard frame changes. Runs every
@@ -163,8 +212,170 @@ function ns.RecTicks(row, spellID, fromCast, period, why)
         and row._tickLogUnit == row._tickUnit and row._tickLogCast == fromCast then return end
     row._tickLogSpell, row._tickLogWhy = spellID, why
     row._tickLogUnit, row._tickLogCast = row._tickUnit, fromCast
-    R.Log(string.format("ticks %s spell=%s unit=%s fromCast=%s period=%.2f %s", Readable(row.spellName),
-        Readable(spellID), Readable(row._tickUnit or "player"), Readable(fromCast), period or 0, why))
+    R.Log(string.format("ticks %s spell=%s cast=%s unit=%s fromCast=%s period=%.2f %s", Readable(row.spellName),
+        Readable(spellID), Readable(row._tickCastSpell), Readable(row._tickUnit or "player"), Readable(fromCast),
+        period or 0, why))
+end
+
+-- Once per cast of a DoT whose length is set by combo points: the points read for that
+-- cast (a count, 0, nil or secret), the length used and where it came from (cp or max).
+function ns.RecTickCP(row, spellID, cp, duration, source)
+    if not logOn then return end
+    R.Log(string.format("tickcp %s spell=%s cp=%s dur=%.2f %s", Readable(row.spellName),
+        Readable(spellID), Readable(cp), duration or 0, source))
+end
+
+-- Once per Forever cast with length modifiers: which applied (ids or none), base and final length.
+function ns.RecTickMods(row, spellID, applied, base, duration)
+    if not logOn then return end
+    R.Log(string.format("tickmods %s spell=%s mods=%s base=%.2f dur=%.2f", Readable(row.spellName),
+        Readable(spellID), Readable(applied), base or 0, duration or 0))
+end
+
+-- A cast whose id differs from its row's spell (a Forever rank, a transform). Once per
+-- row and cast id, so a new rank after a level up shows exactly once.
+function ns.RecRankCast(row, castID)
+    if not logOn or castID == nil or issecretvalue(castID) then return end
+    row._rankLogged = row._rankLogged or {}
+    if row._rankLogged[castID] then return end
+    row._rankLogged[castID] = true
+    local known = ns.KnownSpell and ns.KnownSpell(castID)
+    R.Log(string.format("rank %s row=%s base=%s cast=%s cdm=%s known=%s", Readable(row.spellName),
+        Readable(row.spellID), Readable(row.baseSpellID), Readable(castID), Readable(row.cooldownID), Readable(known)))
+end
+
+-- At a cast that arms tick marks: whether the target's GUID is readable, in and out of
+-- combat, by instance type. Once per change of that state.
+local tickTargetLast
+function ns.RecTickTarget(row)
+    if not logOn then return end
+    local ok, guid = pcall(UnitGUID, "target")
+    local state = (not ok and "error") or (guid == nil and "none") or (issecretvalue(guid) and "secret") or "readable"
+    local pred = "n/a"
+    if C_Secrets and C_Secrets.ShouldUnitIdentityBeSecret then
+        local pok, v = pcall(C_Secrets.ShouldUnitIdentityBeSecret, "target")
+        pred = (not pok and "error") or (issecretvalue(v) and "secret") or tostring(v)
+    end
+    local _, instType = IsInInstance()
+    local key = state .. pred .. tostring(InCombatLockdown()) .. tostring(instType)
+    if key == tickTargetLast then return end
+    tickTargetLast = key
+    R.Log(string.format("ticktarget %s guid=%s identitySecret=%s combat=%s inst=%s", Readable(row.spellName),
+        state, pred, tostring(InCombatLockdown()), Readable(instType)))
+end
+
+local function Secs(v)
+    if issecretvalue(v) or type(v) ~= "number" then return "-" end
+    return string.format("%.2f", v)
+end
+
+-- A Forever reactive window's timing: on the open its length and whether it counts down,
+-- on the close how it closed and how far the close fell from the window's end.
+local function WindowText(on, w)
+    if type(w) ~= "table" then return "" end
+    local counted = w.dur ~= nil
+    if on then
+        return string.format(" len=%s counted=%s why=%s corrob=%s from=%s", Secs(w.len), tostring(counted),
+            Readable(w.why), Secs(w.corrob), Readable(w.from))
+    end
+    local at = w.closeAt
+    return string.format(" len=%s close=%s counted=%s why=%s act=%s restarts=%d shadow=%s corrob=%s endgap=%s from=%s maybe=%s",
+        Secs(w.len), Readable(w.close), tostring(counted), Readable(w.why), Readable(w.act), w.restarts or 0,
+        Secs(at and w.shadowEnd and at - w.shadowEnd), Secs(w.corrob), Secs(at and w.ends and at - w.ends),
+        Readable(w.from), Secs(w.maybe and w.since and w.maybe - w.since))
+end
+
+-- A proc source edge: source, why it was seen, seconds it was on, and the raw usable pair.
+function ns.RecProc(spellID, source, on, via, held, usable, noPower, window)
+    if not logOn or spellID == nil or issecretvalue(spellID) then return end
+    R.Log(string.format("proc %s %s %s via=%s held=%.2f usable=%s noPower=%s%s", SpellLabel(spellID),
+        source, on and "on" or "off", Readable(via), held or 0, Readable(usable), Readable(noPower),
+        WindowText(on, window)))
+end
+
+-- A Forever reactive restart signal that could not be read; once per loading screen.
+function ns.RecProcSignal(text)
+    if not logOn then return end
+    R.Log("proc " .. tostring(text))
+end
+
+-- Channel start: every power cost row as the game reports it, plus max power, so one
+-- channel settles whether costPerSec is an amount or a percent.
+function ns.RecChannelCost(spellID, powerType)
+    if not logOn or spellID == nil or issecretvalue(spellID) then return end
+    local fn = (C_Spell and C_Spell.GetSpellPowerCost) or GetSpellPowerCost
+    if not fn then return end
+    local ok, costs = pcall(fn, spellID)
+    if not ok or type(costs) ~= "table" then return end
+    local mOk, maxP = pcall(UnitPowerMax, "player", powerType)
+    for i = 1, #costs do
+        local c = costs[i]
+        R.Log(string.format("chancost %s type=%s cost=%s min=%s pct=%s perSec=%s max=%s",
+            Readable(spellID), Readable(c.type), Readable(c.cost), Readable(c.minCost),
+            Readable(c.costPercent), Readable(c.costPerSec), Readable(mOk and maxP or nil)))
+    end
+end
+
+-- Stack text: whether the mapped frame was found, reads live, and what count it gave.
+-- Once per change of that state; the count itself is logged only when it is plain.
+function ns.RecStackText(row, cdID, frame, apps)
+    if not logOn then return end
+    local AC = ns.AuraCompat
+    local found = frame ~= nil
+    local live = found and AC and AC.FrameLive and AC.FrameLive(frame) or false
+    local appState = apps == nil and -1 or ((issecretvalue and issecretvalue(apps)) and -2 or apps)
+    if row._stackLogCd == cdID and row._stackLogFound == found and row._stackLogLive == live
+        and row._stackLogApps == appState then return end
+    row._stackLogCd, row._stackLogFound, row._stackLogLive, row._stackLogApps = cdID, found, live, appState
+    local appText = appState == -1 and "nil" or appState == -2 and "secret" or tostring(appState)
+    R.Log(string.format("stack %s cdm=%s frame=%s live=%s apps=%s viewer=%s combat=%d", Readable(row.spellName),
+        Readable(cdID), tostring(found), tostring(live), appText, found and ns.ViewerName(frame) or "none",
+        InCombatLockdown() and 1 or 0))
+end
+
+-- Swing timer: the first swing of each type per session, each hand check that changed,
+-- and the showSwingTimer CVar, which shows whether the event needs it.
+local swingFirst = {}
+local function SwingCVar()
+    local get = C_CVar and C_CVar.GetCVar
+    if not get then return "?" end
+    local ok, v = pcall(get, "showSwingTimer")
+    return ok and Readable(v) or "err"
+end
+-- Every swing, millisecond stamped, in its own ring so the change log cannot scroll it away.
+-- Lined up against the game's combat log it measures whether the timer lands late.
+local MAX_SWINGS = 600
+function ns.RecSwingHit(swingType, dur, at)
+    if not logOn then return end
+    local d = DB()
+    if not d then return end
+    if type(d.swings) ~= "table" then d.swings, d.swingHead = {}, 0 end
+    d.swingHead = ((tonumber(d.swingHead) or 0) % MAX_SWINGS) + 1
+    d.swings[d.swingHead] = string.format("%s type=%s dur=%.3f", StampAt(at or GetTime(), true),
+        Readable(swingType), tonumber(dur) or 0)
+end
+
+function ns.RecSwing(kind, swingType, a, b)
+    if not logOn then return end
+    if kind == "first" then
+        if swingType == nil or swingFirst[swingType] then return end
+        swingFirst[swingType] = true
+        local lat = "?"
+        if ns.Swing_Latency then
+            local _, raw = ns.Swing_Latency()
+            lat = Readable(raw)
+        end
+        R.Log(string.format("swing first type=%s dur=%.2f cvar=%s combat=%d lat=%s comp=%d", Readable(swingType),
+            tonumber(a) or 0, SwingCVar(), InCombatLockdown() and 1 or 0, lat, ns.CONFIG and ns.CONFIG.swingLatencyComp and 1 or 0))
+    elseif kind == "hands" then
+        R.Log(string.format("swing hands off=%d ranged=%d", a and 1 or 0, b and 1 or 0))
+    elseif kind == "on" then
+        R.Log(string.format("swing on cvar=%s", SwingCVar()))
+    elseif kind == "range" then
+        local st = (swingType == 1 and "deadzone") or (swingType == 2 and "far") or "normal"
+        R.Log(string.format("swing range state=%s inRange=%s close=%s combat=%d", st,
+            Readable(a), Readable(b), InCombatLockdown() and 1 or 0))
+    end
 end
 
 function ns.RecEstimateGate(frame, cdID, via)
@@ -250,14 +461,25 @@ end
 function ns.RecIcon(ic, entry, spellID, state)
     if not logOn then return end
     if ic._recEntry ~= entry then
-        ic._recEntry, ic._recState, ic._recSince = entry, nil, nil
+        ic._recEntry, ic._recState, ic._recShown, ic._recSince = entry, nil, nil, nil
     end
     if ic._recState == state then return end
     local now = GetTime()
-    local was = ic._recState
+    local was = ic._recShown
     local held = ic._recSince and (now - ic._recSince) or nil
-    ic._recState, ic._recSince = state, now
-    local label = spellID and SpellLabel(spellID) or "item"
+    -- Unusable carries the game's reason (mana or other), so a short unusable flash
+    -- says why without the ring lines around it, which a long session scrolls away.
+    local shown = state
+    if state == "unusable" and spellID and ns.IconUsableWhy then
+        shown = "unusable(" .. (ns.IconUsableWhy[spellID] or "?") .. ")"
+    end
+    ic._recState, ic._recShown, ic._recSince = state, shown, now
+    state = shown
+    -- A buff icon with no castable spell (Plainsrunning on Forever) has no spellID;
+    -- its own label names it, so the log does not call it "item".
+    local label = spellID and SpellLabel(spellID)
+        or (type(entry) == "table" and type(entry.label) == "string" and entry.label ~= "" and entry.label)
+        or "item"
     R.Log(string.format("icon %s %s%s combat=%d", label, state,
         was and string.format(", after %s for %.2fs", was, held) or "", InCombatLockdown() and 1 or 0))
     -- A state that lived under a second is a flash. Kept apart from the ring so a long
@@ -266,8 +488,11 @@ function ns.RecIcon(ic, entry, spellID, state)
     if d and was and held and held < 1 then
         d.flashes = type(d.flashes) == "table" and d.flashes or {}
         if #d.flashes >= MAX_FLASHES then table.remove(d.flashes, 1) end
-        d.flashes[#d.flashes + 1] = string.format("%s %s %s for %.2fs, then %s%s", date("%H:%M:%S"),
-            label, was, held, state, InCombatLockdown() and ", in combat" or "")
+        local cdNote = ""
+        local c = spellID and lastCd[spellID]
+        if c and now - c[1] < 2 then cdNote = string.format(" | cd %.2fs ago: %s", now - c[1], c[2]) end
+        d.flashes[#d.flashes + 1] = string.format("%s %s %s for %.2fs, then %s%s%s", date("%H:%M:%S"),
+            label, was, held, state, InCombatLockdown() and ", in combat" or "", cdNote)
     end
 end
 
@@ -316,7 +541,7 @@ local function IsOurs(msg, stack)
 end
 
 -- Errors raised while later files load arrive before SavedVariables; hold a few until then.
--- A file that fails to load (the 200-local bug) errors exactly here.
+-- A file that fails to load (over 200 locals, for example) errors exactly here.
 local pending = {}
 
 local function Capture(msg, stack, locals)
@@ -545,6 +770,7 @@ local function ClearOnNewVersion()
     local v = C_AddOns.GetAddOnMetadata(ADDON, "Version")
     if d.version ~= v then
         d.log, d.head, d.errors, d.blocked, d.flashes, d.version = {}, 0, {}, {}, {}, v
+        d.cdmLayout = nil
     end
 end
 
@@ -723,6 +949,8 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
         svReady = true
         pcall(ClearOnNewVersion)
         pcall(UpdateLogOn)
+        local d = DB()
+        if d then d.build = ns.BUILD end
         for _, p in ipairs(pending) do pcall(Capture, p[1], p[2], p[3]) end
         pending = {}
     elseif event == "PLAYER_LOGIN" then
@@ -732,7 +960,18 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
                 C_Timer.After(0, R.Open)
             end
         end, R)
-        R.Log("login")
+        R.Log("login build " .. tostring(ns.BUILD))
+        -- Alpha and beta builds only: one copy of the Cooldown Manager's own saved layouts, read only.
+        if preRelease and C_CooldownViewer and C_CooldownViewer.GetLayoutData then
+            C_Timer.After(5, function()
+                local ok, data = pcall(C_CooldownViewer.GetLayoutData)
+                local d = DB()
+                if d and ok and type(data) == "string" then
+                    d.cdmLayout = { at = date("%Y-%m-%d %H:%M"), data = data }
+                    R.Log("cdm layout read len=" .. #data)
+                end
+            end)
+        end
     elseif event == "PLAYER_REGEN_DISABLED" then
         R.Log("combat start")
     elseif event == "PLAYER_REGEN_ENABLED" then
@@ -746,3 +985,29 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
         R.Log("spec change")
     end
 end)
+
+-- Forever: a row read a rank other than the one its entry names. Once per key and pick.
+local rankPicked = {}
+function ns.RecRankPick(name, key, display, chosen, why)
+    if not logOn then return end
+    local tag = tostring(key) .. ">" .. tostring(chosen)
+    if rankPicked[tag] then return end
+    rankPicked[tag] = true
+    R.Log(string.format("rankpick %s key=%s display=%s chosen=%s why=%s", Readable(name), Readable(key),
+        Readable(display), Readable(chosen), Readable(why)))
+end
+
+-- Forever Evocation: the mana regen read at the start and each second for 2 s.
+function ns.RecChannelRegen(spellID)
+    if not logOn or not ns.IS_FOREVER or spellID == nil or issecretvalue(spellID) then return end
+    if spellID ~= 12051 or not GetManaRegen then return end
+    local n = 0
+    local function read()
+        local ok, base, casting = pcall(GetManaRegen)
+        R.Log(string.format("evoregen t=%d base=%s casting=%s", n, Readable(ok and base or nil),
+            Readable(ok and casting or nil)))
+        n = n + 1
+    end
+    read()
+    C_Timer.NewTicker(1, read, 2)
+end

@@ -23,6 +23,22 @@ function ns.HasTarget()
     return v and true or false
 end
 
+-- A target that keeps the bars up out of combat. With Redshift and hideFriendlyTarget on, a
+-- target the player cannot attack counts as none; an unreadable answer counts as attackable.
+function ns.HasShowTarget()
+    if not ns.HasTarget() then return false end
+    if not (ns.CONFIG.redshift and ns.CONFIG.hideFriendlyTarget) then return true end
+    local ok, attackable = pcall(UnitCanAttack, "player", "target")
+    if not ok or (issecretvalue and issecretvalue(attackable)) or attackable == nil then return true end
+    return attackable and true or false
+end
+
+-- PLAYER_REGEN_DISABLED runs before InCombatLockdown turns true; Bars sets this flag there.
+ns.combatStarting = false
+function ns.InCombat()
+    return ns.combatStarting or InCombatLockdown()
+end
+
 -- Forever's Gamepad interface style blocks opening a Blizzard panel from addon code.
 -- Read live; false on retail.
 function ns.GamepadStyle()
@@ -36,6 +52,10 @@ end
 -- True, with one line to chat, when a panel cannot open for that reason.
 function ns.GamepadBlocks()
     if not ns.GamepadStyle() then return false end
+    -- Forever's secure helper still refuses an addon panel open during combat.
+    if ns.IS_FOREVER and rawget(_G, "SmartNavigationSecureHelper") ~= nil and not InCombatLockdown() then
+        return false
+    end
     print("|cff00ff00[Infall]|r The Gamepad interface style blocks opening this. Switch to the Keyboard and Mouse style first.")
     return true
 end
@@ -81,6 +101,15 @@ function ns.MigrateRealmKey(key, name, specID)
     return true
 end
 
+-- IsShown() as a plain boolean, or nil when it reads secret: a Cooldown frame fed a
+-- secret duration reports its shown state as a secret.
+function ns.PlainShown(frame)
+    if not frame then return nil end
+    local ok, shown = pcall(frame.IsShown, frame)
+    if not ok or shown == nil or issecretvalue(shown) then return nil end
+    return shown
+end
+
 -- The spell a Forever player actually casts: the CDM keys every rank on one id and
 -- names the highest known rank in displaySpellID. Elsewhere the key itself.
 function ns.RankID(info, key)
@@ -108,6 +137,7 @@ local function PlainName(id)
     end
     return name
 end
+ns.SpellNamePlain = PlainName
 -- A row's spell to read on Forever: the highest known rank of its key. Elsewhere the key.
 function ns.RowRankID(cooldownID, key)
     if not ns.IS_FOREVER or not cooldownID then return key end
@@ -142,6 +172,73 @@ function ns.SameSpellByName(a, b)
     if a == b then return true end
     local na = PlainName(a)
     return na and na == PlainName(b) or false
+end
+
+-- Plain true or false for whether the player knows a spell; nil when it cannot be told.
+function ns.KnownSpell(id)
+    local f = C_SpellBook and C_SpellBook.IsSpellKnown
+    if not f or type(id) ~= "number" or (issecretvalue and issecretvalue(id)) then return nil end
+    local ok, known = pcall(f, id)
+    if not ok or (issecretvalue and issecretvalue(known)) or type(known) ~= "boolean" then return nil end
+    return known
+end
+
+local function PlainID(v)
+    if type(v) ~= "number" or (issecretvalue and issecretvalue(v)) or v <= 0 then return nil end
+    return v
+end
+
+-- The spell a row or icon reads, or nil: Forever's rank (by name when the player lacks the
+-- entry's id, as Vanish's 11327), then its override (a rune); elsewhere the key's override.
+-- Read fresh every call: an override moves with no event.
+function ns.ForeverSpellFor(info, key)
+    local rank = ns.RankID(info, key)
+    if ns.IS_FOREVER and PlainID(rank) and ns.KnownSpell(rank) == false
+        and C_Spell.GetSpellIDForSpellIdentifier then
+        local name = PlainName(rank)
+        local ok, rid = false, nil
+        if name then ok, rid = pcall(C_Spell.GetSpellIDForSpellIdentifier, name) end
+        rid = ok and PlainID(rid) or nil
+        if rid and rid ~= rank and ns.KnownSpell(rid) ~= false then
+            if ns.RecRankPick then ns.RecRankPick(name, key, rank, rid, "unknown") end
+            rank = rid
+        end
+    end
+    if rank == nil then return nil end
+    local ok, ov = pcall(C_Spell.GetOverrideSpell, rank)
+    return ok and PlainID(ov) or nil
+end
+
+-- ForeverSpellFor for a Cooldown Manager row.
+function ns.RowSpellFor(cooldownID, key)
+    local info
+    if ns.IS_FOREVER and cooldownID and C_CooldownViewer and C_CooldownViewer.GetCooldownViewerCooldownInfo then
+        local ok, i = pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo, cooldownID)
+        info = ok and i or nil
+    end
+    return ns.ForeverSpellFor(info, key)
+end
+
+-- Forever: every id a row's cast can carry. Linked spells hold each rank and group
+-- member (Curses, Seals, Soulstone). Built once; cleared when the row or spells change.
+function ns.RowCastIDs(row)
+    local set = row._castIDs
+    if set then return set end
+    set = {}
+    local function add(id)
+        id = PlainID(id)
+        if id then set[id] = true end
+    end
+    add(row.spellID)
+    add(row.baseSpellID)
+    add(ns.RowSpellFor(row.cooldownID, row.baseSpellID))
+    local AC = ns.AuraCompat
+    local ids = row.cooldownID and AC and AC.IdentityIDsForCooldown and AC.IdentityIDsForCooldown(row.cooldownID)
+    if ids then
+        for i = 1, #ids do add(ids[i]) end
+    end
+    row._castIDs = set
+    return set
 end
 
 -- 12.1 moved both of these under C_SpecializationInfo. Blizzard's own UI calls the
@@ -231,6 +328,36 @@ ns.CONFIG = {
     dotTickWidth = 1,
     dotTickColor = {1, 1, 1, 0.45},
 
+    -- Auto attack swing timer, Forever only. Off by default. swingStyle "strip", "row" or "overlay".
+    swingTimer = false,
+    swingMelee = true,
+    swingRanged = true,
+    swingCombatOnly = false,
+    swingMirrorOffHand = false,
+    swingStyle = "strip",
+    swingStripHeight = 4,
+    -- Timeline row look: "marks" (each swing a mark) or "bar" (a bar draining to the next swing).
+    swingRowStyle = "marks",
+    swingLatencyComp = false,
+    -- Per group: position "top" or "bottom"; mode "seen" (after first swing) or "swinging".
+    swingMeleePos = "bottom",
+    swingRangedPos = "bottom",
+    swingMeleeMode = "seen",
+    swingRangedMode = "seen",
+    swingMainColor = {0.9, 0.9, 0.9, 0.8},
+    swingOffColor = {0.55, 0.75, 1, 0.8},
+    swingRangedColor = {1, 0.75, 0.3, 0.8},
+    swingBgColor = {0.08, 0.08, 0.08, 0.8},
+    swingRowBgColor = {0, 0, 0, 0},
+    -- Range colours: dead zone colour when too close to shoot, dim multiplier when out of range.
+    swingRangeColours = false,
+    swingMeleeRange = false,
+    swingRangeDim = 0.35,
+    swingDeadZoneColor = {1, 0.2, 0.2, 0.9},
+    -- Overlay look: a bar on every cooldown row, like the GCD bar.
+    swingOverlayMeleeColor = {0.55, 0.75, 1, 0.15},
+    swingOverlayRangedColor = {1, 0.75, 0.3, 0.15},
+
     -- Off by default: it draws over every lane, so it is not something to inflict
     -- on a player who did not ask for it.
     castSpark = false,
@@ -307,6 +434,7 @@ ns.CONFIG = {
     reactiveIcons = true,
     desaturateOnCooldown = true,
     redshift = true,
+    hideFriendlyTarget = false,
     pandemicPulse = true,
     hideBlizzCastBar = true,
     hideEssentialCD = false,
@@ -320,10 +448,10 @@ ns.CONFIG = {
     smoothBars = false,
     showPastBars = true,
     forceViewersAlways = true,
-    -- Off by default and read as opt-in, never as "on unless disabled". Pairing a
-    -- row to the wrong Cooldown Manager entry lights an icon on someone else's
-    -- aura, and a wrong guess is worse than an empty pairing the player fills in.
-    autoPairBuffs = false,
+    -- Read as opt-in, never as "on unless disabled". Pairing a row to the wrong
+    -- Cooldown Manager entry lights an icon on someone else's aura. On by default
+    -- on Forever only: every default entry there pairs to its own name.
+    autoPairBuffs = ns.IS_FOREVER and true or false,
     stackIndicators = false,
     -- ApplyProfile skips nil keys, so a toggle with no default sticks at its last
     -- value for any profile seeded before it existed.
@@ -377,6 +505,23 @@ ns.SPELL_CATEGORY_DISPLAY = {
     [1711] = { icon = "Interface/ICONS/Warlock_ Healthstone", name = COOLDOWN_VIEWER_TOOLTIP_POTION_HEALTHSTONE_TITLE },
     [2566] = { icon = "Interface/ICONS/Warlock_ Bloodstone",  name = COOLDOWN_VIEWER_TOOLTIP_POTION_DEMONIC_HEALTHSTONE_TITLE },
 }
+-- Forever's combat consumable categories, which its Cooldown Manager leaves blank until
+-- first use. One representative item each (ItemEffect, product wowf): the name comes
+-- from the item, so it is localized, and the icon is the item's file id.
+if ns.IS_FOREVER then
+    ns.SPELL_CATEGORY_DISPLAY[24]   = { icon = 133716, item = 4390 }   -- Iron Grenade (bombs, dynamite, nets)
+    ns.SPELL_CATEGORY_DISPLAY[1153] = { icon = 135230, item = 5509 }   -- Healthstone (stones, gems, tea)
+    ns.SPELL_CATEGORY_DISPLAY[2466] = { icon = 133763, item = 10518 }  -- Parachute Cloak
+    -- An item name read before the item is cached comes back empty; rebuild once it lands.
+    local itemNameWait = CreateFrame("Frame")
+    itemNameWait:RegisterEvent("GET_ITEM_INFO_RECEIVED")
+    itemNameWait:SetScript("OnEvent", function(_, _, itemID, ok)
+        if not ok or itemID == nil or issecretvalue(itemID) then return end
+        if itemID ~= 4390 and itemID ~= 5509 and itemID ~= 10518 then return end
+        if InCombatLockdown() or not ns.LoadEssentialCooldowns then return end
+        C_Timer.After(0, ns.LoadEssentialCooldowns)
+    end)
+end
 
 -- Combat potion entries carry the combat potion category with no spell and no slot.
 ns.SPELL_CATEGORY_COMBAT_POTION = 4
@@ -438,7 +583,17 @@ function ns.ResolveCooldownDisplay(cooldownID, cdInfo)
             end
         end
         local meta = ns.SPELL_CATEGORY_DISPLAY[cdInfo.spellCategoryID]
-        if meta then return meta.name, meta.icon end
+        if meta then
+            local name = meta.name
+            if not name and meta.item then
+                local nOk, n = pcall(C_Item.GetItemNameByID, meta.item)
+                name = nOk and n or nil
+                if not name and C_Item.RequestLoadItemDataByID then
+                    pcall(C_Item.RequestLoadItemDataByID, meta.item)
+                end
+            end
+            return name, meta.icon
+        end
     end
 
     local sid = cdInfo.overrideTooltipSpellID or cdInfo.overrideSpellID or cdInfo.spellID
@@ -488,8 +643,7 @@ local function ViewerCooldownIDs(category)
     local viewer = viewerName and _G[viewerName]
     local pool = viewer and viewer.itemFramePool
     if not pool or not pool.EnumerateActive then return nil end
-    local shownOk, shown = pcall(viewer.IsShown, viewer)
-    if not shownOk or not shown then return nil end
+    if not ns.PlainShown(viewer) then return nil end
 
     local rows, active = {}, 0
     local ok = pcall(function()
@@ -1079,8 +1233,8 @@ local function NewSlotHighlight(slot, size, A)
     return holder
 end
 
--- A pairing slot (Bars and Icons tabs), drawn as an empty action bar slot; the old
--- flat box where the action bar art is missing. The icon is slot.icon, hidden.
+-- A pairing slot (Bars and Icons tabs), drawn as an empty action bar slot; a flat box
+-- where the action bar art is missing. The icon is slot.icon, hidden.
 function ns.NewPairingSlot(parent, size)
     local A = C_Texture and C_Texture.GetAtlasInfo
     local hasArt = A and A("UI-HUD-ActionBar-IconFrame-Background") ~= nil

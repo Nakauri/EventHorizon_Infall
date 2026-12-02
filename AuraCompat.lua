@@ -306,7 +306,7 @@ function AC.IdentityIDsForCooldown(cdID)
     if not iOk or not info then return nil end
 
     local set, list = {}, {}
-    if type(info.linkedSpellIDs) == "table" then
+    if type(info.linkedSpellIDs) == "table" and not issecret(info.linkedSpellIDs) then
         for _, id in ipairs(info.linkedSpellIDs) do AddID(set, list, id) end
     end
     AddID(set, list, info.overrideTooltipSpellID)
@@ -349,16 +349,77 @@ local function AuraReadable(id)
     return not secret
 end
 
--- The only two aura reads a tainted caller may make while auras are secret.
+-- true the player's copy (or, with allowPet, the pet's), false another caster's, nil cannot tell.
+-- isFromPlayerOrPlayerPet is true for any player's aura, so only sourceUnit tells.
+local function IsOwnCopy(aura, allowPet)
+    local okS, src = pcall(function() return aura.sourceUnit end)
+    if not okS or issecret(src) then return nil end
+    if type(src) ~= "string" or not UnitIsUnit then return false end
+    local okU, same = pcall(UnitIsUnit, "player", src)
+    if not okU or issecret(same) then return nil end
+    if same == true then return true end
+    if allowPet then
+        local okP, pet = pcall(UnitIsUnit, "pet", src)
+        if not okP or issecret(pet) then return nil end
+        if pet == true then return true end
+    end
+    return false
+end
+
+local OWN_FILTERS = { "HARMFUL|PLAYER", "HELPFUL|PLAYER" }
+
+local function OwnByIndex(unit, spellID)
+    if not C_UnitAuras.GetAuraDataByIndex then return "unknown" end
+    for f = 1, #OWN_FILTERS do
+        local ended = false
+        for i = 1, 40 do
+            local ok, aura = pcall(C_UnitAuras.GetAuraDataByIndex, unit, i, OWN_FILTERS[f])
+            if not ok or issecret(aura) then return "unknown" end
+            if aura == nil then ended = true break end
+            local okS, sid = pcall(function() return aura.spellId end)
+            if not okS or issecret(sid) then return "unknown" end
+            if sid == spellID then return "aura", aura end
+        end
+        if not ended then return "unknown" end
+    end
+    return "none"
+end
+
+-- The player's own copy of an aura by spell id: "aura", data; "none" when every read was
+-- readable and the player has no copy on the unit; "unknown" otherwise.
+local function OwnAura(unit, spellID, allowPet)
+    if spellID == nil or issecret(spellID) then return "unknown" end
+    unit = unit or "player"
+    local ok, aura
+    if unit == "player" then
+        if not C_UnitAuras.GetPlayerAuraBySpellID then return "unknown" end
+        ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, spellID)
+    else
+        local okX, exists = pcall(UnitExists, unit)
+        if not okX or issecret(exists) or not exists then return "unknown" end
+        if not C_UnitAuras.GetUnitAuraBySpellID then return "unknown" end
+        ok, aura = pcall(C_UnitAuras.GetUnitAuraBySpellID, unit, spellID)
+    end
+    if not ok or issecret(aura) then return "unknown" end
+    if aura == nil then return "none" end
+    local own = IsOwnCopy(aura, allowPet)
+    if own == nil then return "unknown" end
+    if own then return "aura", aura end
+    return OwnByIndex(unit, spellID)
+end
+
+-- The only two aura reads a tainted caller may make while auras are secret. On the player a
+-- buff holds one copy whoever cast it, so any copy is true. On another unit each caster's copy
+-- runs on its own, so only the player's (or the pet's) draws.
 local function ReadAura(unit, id)
     if unit == nil or unit == "player" then
         if not C_UnitAuras.GetPlayerAuraBySpellID then return nil end
         local ok, aura = pcall(C_UnitAuras.GetPlayerAuraBySpellID, id)
         return ok and aura or nil
     end
-    if not C_UnitAuras.GetUnitAuraBySpellID then return nil end
-    local ok, aura = pcall(C_UnitAuras.GetUnitAuraBySpellID, unit, id)
-    return ok and aura or nil
+    local kind, aura = OwnAura(unit, id, true)
+    if kind == "aura" then return aura end
+    return nil
 end
 
 -- One DurationObject per frame, rebuilt only when the aura's own timing moves.
@@ -417,6 +478,51 @@ function AC.ApplicationsBySpellID(spellID)
     local ok, apps = pcall(function() return aura.applications end)
     if not ok or apps == nil or issecret(apps) then return nil end
     return apps
+end
+
+-- Forever: a Cooldown Manager entry can name a passive while the stacks sit on a buff
+-- of the same name. Found by name while readable, then kept by id for later reads.
+local nameAuraID, entryName = {}, {}
+local function NamedAura(cdID)
+    if not cdID then return nil end
+    local known = nameAuraID[cdID]
+    if known and AuraReadable(known) then
+        local aura = ReadAura(nil, known)
+        if aura and not issecret(aura) then return aura end
+    end
+    if not (C_UnitAuras and C_UnitAuras.GetAuraDataBySpellName and C_Spell and C_Spell.GetSpellName) then
+        return nil
+    end
+    local name = entryName[cdID]
+    if name == nil then
+        local ids = AC.IdentityIDsForCooldown(cdID)
+        local first = ids and ids[1]
+        local ok, n = false, nil
+        if first then ok, n = pcall(C_Spell.GetSpellName, first) end
+        name = (ok and type(n) == "string" and not issecret(n)) and n or false
+        if name then entryName[cdID] = name end
+    end
+    if not name then return nil end
+    local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", name, "HELPFUL|PLAYER")
+    if not ok or aura == nil or issecret(aura) then return nil end
+    if IsOwnCopy(aura, true) == false then return nil end
+    local sid = aura.spellId
+    if sid ~= nil and not issecret(sid) then nameAuraID[cdID] = sid end
+    return aura
+end
+
+function AC.ApplicationsByCooldownName(cdID)
+    local aura = NamedAura(cdID)
+    local apps = aura and aura.applications
+    if apps == nil or issecret(apps) then return nil end
+    return apps
+end
+
+-- True only for a same-name player buff with no duration; a timed buff never draws full.
+function AC.PermanentByCooldownName(cdID)
+    local aura = NamedAura(cdID)
+    local dur = aura and aura.duration
+    return dur ~= nil and not issecret(dur) and dur == 0
 end
 
 -- true permanent, false expires, nil unknown or secret.
@@ -650,6 +756,28 @@ function AC.AuraFillBySpellID(spellID, unit)
     durObj:SetTimeFromStart(exp - dur, dur)
     spellFillCache[spellID] = { exp = exp, dur = dur, durObj = durObj, unit = unit }
     return "durobj", durObj
+end
+
+-- Tick marks: the player's own copy of an aura by spell id. Returns "aura", start, end;
+-- "none" when every read was readable and the player has no copy on the unit; otherwise
+-- "unknown" (secret, no readable unit, an owner that cannot be told).
+local function OwnWindowOf(aura)
+    local okD, dur = pcall(function() return aura.duration end)
+    local okE, exp = pcall(function() return aura.expirationTime end)
+    if not okD or not okE or issecret(dur) or issecret(exp)
+        or type(dur) ~= "number" or type(exp) ~= "number" or dur <= 0 then
+        return nil
+    end
+    return exp - dur, exp
+end
+
+function AC.OwnAuraWindow(spellID, unit)
+    if spellID == nil or issecret(spellID) or not AuraReadable(spellID) then return "unknown" end
+    local kind, aura = OwnAura(unit, spellID, false)
+    if kind ~= "aura" then return kind end
+    local s, e = OwnWindowOf(aura)
+    if not s then return "unknown" end
+    return "aura", s, e
 end
 
 -- Aura spell id for variant naming. May be secret; safe for GetSpellName.
