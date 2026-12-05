@@ -5,20 +5,74 @@
 local ns = EventHorizon_Infall
 local issecret = issecretvalue or function() return false end
 
--- Haste from the GCD, read off ns.GCD_SPELL and never secret. Floors at 0.75s,
--- so this saturates near 2.0.
-local lastHaste = 1
-function ns.HasteMultiplier()
-    if not C_Spell or not C_Spell.GetSpellCooldownDuration then return lastHaste end
+-- Haste multiplier, or nil when unknown. UnitSpellHaste is read after UNIT_SPELL_HASTE; in
+-- encounters it is secret and the last plain value holds until the next change. Then a GCD
+-- seen to scale with haste (1.5 s specs) answers above its 0.75 s floor, between GCDs too.
+local hasteMult, hasteSrc, hasteDirty, gcdScales, calibrateAt = nil, nil, true, nil, 0
+local hasteWatch = CreateFrame("Frame")
+pcall(hasteWatch.RegisterUnitEvent, hasteWatch, "UNIT_SPELL_HASTE", "player")
+for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_SPECIALIZATION_CHANGED", "TRAIT_CONFIG_UPDATED",
+    "UPDATE_SHAPESHIFT_FORM" }) do
+    pcall(hasteWatch.RegisterEvent, hasteWatch, event)
+end
+hasteWatch:SetScript("OnEvent", function(_, event)
+    if event ~= "UNIT_SPELL_HASTE" then gcdScales, calibrateAt = nil, 0 end
+    -- A form change moves the GCD, not haste.
+    if event ~= "UPDATE_SHAPESHIFT_FORM" then hasteDirty = true end
+end)
+
+local function PlainSpellHaste()
+    if not UnitSpellHaste then return nil end
+    local ok, h = pcall(UnitSpellHaste, "player")
+    if not ok or h == nil or issecret(h) or type(h) ~= "number" then return nil end
+    return 1 + h / 100
+end
+
+local function PlainGcdTotal()
+    if not C_Spell or not C_Spell.GetSpellCooldownDuration then return nil end
     local ok, obj = pcall(C_Spell.GetSpellCooldownDuration, ns.GCD_SPELL)
-    if not ok or not obj or not obj.GetTotalDuration then return lastHaste end
+    if not ok or not obj or not obj.GetTotalDuration then return nil end
     local tOk, total = pcall(obj.GetTotalDuration, obj)
-    if issecret(total) then return lastHaste end
-    if tOk and type(total) == "number" and total > 0 then
-        local mult = 1.5 / total
-        if mult >= 1 and mult < 3 then lastHaste = mult end
+    if not tOk or total == nil or issecret(total) or type(total) ~= "number" or total <= 0 then return nil end
+    return total
+end
+
+-- Whether the GCD is 1.5 s over haste, from the latest GCD at a known haste (twice a second
+-- at most). Near zero haste a fixed 1.5 s GCD looks the same, so that proves nothing.
+local function Calibrate(m)
+    local now = GetTime()
+    if now < calibrateAt or m < 1.02 then return end
+    calibrateAt = now + 0.5
+    local g = PlainGcdTotal()
+    if g then gcdScales = m < 1.98 and math.abs(g - 1.5 / m) < 0.02 end
+end
+
+local function Answer(src, m)
+    hasteMult, hasteSrc = m, src
+    if ns.RecHaste then ns.RecHaste(src, m) end
+    return m
+end
+
+function ns.HasteMultiplier()
+    -- A client with no haste read: its ticks are not hasted.
+    if not UnitSpellHaste then return 1 end
+    if not hasteDirty and hasteMult then
+        Calibrate(hasteMult)
+        return hasteMult
     end
-    return lastHaste
+    local m = PlainSpellHaste()
+    if m then
+        hasteDirty = false
+        Calibrate(m)
+        return Answer("spellhaste", m)
+    end
+    -- Changed while secret: stays dirty, so each GCD is read again until haste is plain.
+    if gcdScales then
+        local g = PlainGcdTotal()
+        if g and g > 0.76 then return Answer("gcd", 1.5 / g) end
+        if not g and hasteSrc == "gcd" then return hasteMult end
+    end
+    return Answer("unknown", nil)
 end
 
 -- Forever: the player's combo points as a ring of the last few readable changes, so a
@@ -310,6 +364,7 @@ end
 local function ReadOn(spellID, unit)
     local AC = ns.AuraCompat
     if not AC or not AC.OwnAuraWindow then return "unknown" end
+    if ns.RecCount then ns.RecCount("tickreads", spellID) end
     return AC.OwnAuraWindow(spellID, unit)
 end
 
@@ -525,7 +580,10 @@ function ns.TickWindow(row, spellID, fromCast, haste)
             duration = row._tickModDur
         end
         if duration then
-            if dHasted then duration = duration / haste end
+            if dHasted then
+                if not haste then return nil end
+                duration = duration / haste
+            end
             local anchor = CastAnchor(row, fromCast)
             local endT = anchor + duration
             -- The paired bar going down is the real end, for any length worked out
@@ -560,7 +618,14 @@ function ns.UpdateDotTicks(row)
     end
     if PMODS and PMODS[periodID] then period = ModifiedLength(periodID, period, PMODS) end
     local haste = ns.HasteMultiplier()
-    if pHasted then period = period / haste end
+    if pHasted then
+        if not haste then
+            if ns.RecTicks then ns.RecTicks(row, spellID, fromCast, 0, "haste unknown") end
+            HideFrom(row, 1)
+            return
+        end
+        period = period / haste
+    end
     if period <= 0.05 then
         HideFrom(row, 1)
         return

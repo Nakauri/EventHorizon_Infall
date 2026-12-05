@@ -342,7 +342,7 @@ local AC = ns.AuraCompat
 local LANE_BARS = { "buffBar", "buffBarOverlay", "buffBarThird" }
 local PAST_CLIPS = { "pastBuffClip", "pastOverlayClip", "pastThirdClip" }
 
--- cdID to a count only the SetAuraInstanceInfo hook moves. Never secret.
+-- cdID to a count only Blizzard's SetAuraInstanceInfo and aura update calls move. Never secret.
 local auraSetMark = {}
 function ns.StackGate_NoteAuraSet(cdID)
     if cdID == nil or issecret(cdID) then return end

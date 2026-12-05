@@ -103,12 +103,39 @@ end
 function ns.RecCharge(row, recharging, cdShown, timed)
     if not logOn then return end
     -- Combat is not in the signature: the combat start and end lines already mark it.
-    local sig = (recharging and 1 or 0) + (cdShown and 2 or 0) + (timed and 4 or 0)
+    -- cd is "?" when the hidden frame's shown state was secret (unknown, not off).
+    local cd = cdShown == nil and "?" or (cdShown and "1" or "0")
+    local sig = (recharging and "1" or "0") .. cd .. (timed and "1" or "0")
     if row._recSig == sig and row._recSpell == row.spellID then return end
     row._recSig, row._recSpell = sig, row.spellID
-    R.Log(string.format("charge %s recharging=%d cd=%d timed=%d combat=%d",
-        SpellLabel(row.spellID), sig % 2, math.floor(sig / 2) % 2,
-        math.floor(sig / 4) % 2, InCombatLockdown() and 1 or 0))
+    R.Log(string.format("charge %s recharging=%s cd=%s timed=%s combat=%d",
+        SpellLabel(row.spellID), sig:sub(1, 1), cd, sig:sub(3, 3), InCombatLockdown() and 1 or 0))
+end
+
+-- Per combat counts of repeated reads (charge info, tick aura scans), one line each at
+-- combat end with the rate, so a read that runs every frame shows as a number.
+local readCounts, combatStartT = {}, nil
+function ns.RecCount(kind, id)
+    if not logOn or not combatStartT or id == nil or (issecretvalue and issecretvalue(id)) then return end
+    local byId = readCounts[kind]
+    if not byId then
+        byId = {}
+        readCounts[kind] = byId
+    end
+    byId[id] = (byId[id] or 0) + 1
+end
+function ns.RecChargeRead(row) ns.RecCount("chargereads", row.spellID) end
+
+local function FlushCounts()
+    local secs = combatStartT and (GetTime() - combatStartT) or 0
+    combatStartT = nil
+    if secs <= 0 then wipe(readCounts) return end
+    for kind, byId in pairs(readCounts) do
+        for id, n in pairs(byId) do
+            R.Log(string.format("%s %s n=%d secs=%.1f hz=%.1f", kind, SpellLabel(id), n, secs, n / secs))
+        end
+    end
+    wipe(readCounts)
 end
 
 -- One line when a charge row builds its past tracks for a new spell or lane count.
@@ -125,6 +152,30 @@ function ns.RecCdRow(row, sid, on, src)
     if not logOn then return end
     R.Log(string.format("cdrow %s run=%d src=%s combat=%d", SpellLabel(sid), on and 1 or 0,
         Readable(src), InCombatLockdown() and 1 or 0))
+end
+
+-- One line when the NeverSecret isActive behind a live cooldown trail changes (the end oracle).
+function ns.RecCdOracle(row, sid, active)
+    if not logOn or row._recOracle == active then return end
+    row._recOracle = active
+    R.Log(string.format("cdoracle %s active=%s combat=%d", SpellLabel(sid), Readable(active),
+        InCombatLockdown() and 1 or 0))
+end
+
+-- One line when the haste reading's source changes: the GCD total plain or secret, and the
+-- cast time of reference spells (a candidate haste source with no secret annotation).
+local HASTE_REF = { 19434, 686, 8936 }
+function ns.RecHaste(src, mult)
+    if not logOn or (R._hasteSrc == src and R._hasteMult == mult) then return end
+    R._hasteSrc, R._hasteMult = src, mult
+    local casts = {}
+    for _, id in ipairs(HASTE_REF) do
+        local ok, info = pcall(C_Spell.GetSpellInfo, id)
+        local ct = ok and info and info.castTime
+        casts[#casts + 1] = id .. "=" .. ((ct ~= nil and issecretvalue(ct)) and "secret" or Readable(ct))
+    end
+    R.Log(string.format("haste src=%s mult=%.3f casttime %s combat=%d", Readable(src),
+        mult or 0, table.concat(casts, " "), InCombatLockdown() and 1 or 0))
 end
 
 -- One line when the icon strip's real cooldown verdict for a spell changes: which event
@@ -448,12 +499,45 @@ function ns.RecLane(row, lane, route, frame)
         local okA, aura = pcall(function() return frame.auraInstanceID end)
         local okT, totem = pcall(function() return frame.totemData end)
         local okB, bar = pcall(function() return frame.Bar end)
-        detail = string.format(" cdm=%s active=%s aura=%d totem=%d bar=%d viewer=%s", Field(frame, "cooldownID"),
+        -- Whether the expiry Blizzard times its own icon from can be read here: plain, secret, none or err.
+        local okE, exp = pcall(function()
+            local ad = frame.auraDataCached
+            return ad and ad.expirationTime
+        end)
+        local expRead = not okE and "err" or exp == nil and "none"
+            or (issecretvalue and issecretvalue(exp)) and "secret" or "plain"
+        detail = string.format(" cdm=%s active=%s aura=%d totem=%d bar=%d viewer=%s exp=%s", Field(frame, "cooldownID"),
             Field(frame, "isActive"), (okA and aura ~= nil) and 1 or 0, (okT and totem ~= nil) and 1 or 0,
-            (okB and bar ~= nil) and 1 or 0, ns.ViewerName(frame))
+            (okB and bar ~= nil) and 1 or 0, ns.ViewerName(frame), expRead)
     end
     R.Log(string.format("lane %s %s %s%s combat=%d target=%d", Readable(row.spellName), lane, route,
         detail, InCombatLockdown() and 1 or 0, ns.HasTarget() and 1 or 0))
+end
+
+-- One line per row lane per second of hidden timer feeds, ends and clears. A lane fed on
+-- every poll reads about feed=10.
+function ns.RecBuffTrace(row, lane, what)
+    if not logOn or not row then return end
+    local t = row._recBuffTrace
+    if not t then
+        t = {}
+        row._recBuffTrace = t
+    end
+    local now = GetTime()
+    local s = t[lane]
+    if not s then
+        s = { at = now, feed = 0, done = 0, clear = 0 }
+        t[lane] = s
+    end
+    if now - s.at >= 1 then
+        if s.feed + s.done + s.clear > 0 then
+            R.Log(string.format("bufftrace %s %s feed=%d done=%d clear=%d secs=%.1f combat=%d",
+                Readable(row.spellName), lane, s.feed, s.done, s.clear, now - s.at,
+                InCombatLockdown() and 1 or 0))
+        end
+        s.at, s.feed, s.done, s.clear = now, 0, 0, 0
+    end
+    s[what] = s[what] + 1
 end
 
 -- One line per icon state change, with how long the previous state lasted, so a flash
@@ -974,7 +1058,10 @@ ev:SetScript("OnEvent", function(_, event, a1, a2)
         end
     elseif event == "PLAYER_REGEN_DISABLED" then
         R.Log("combat start")
+        wipe(readCounts)
+        combatStartT = GetTime()
     elseif event == "PLAYER_REGEN_ENABLED" then
+        FlushCounts()
         R.Log("combat end")
     elseif event == "ZONE_CHANGED_NEW_AREA" then
         local _, t = IsInInstance()

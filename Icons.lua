@@ -703,16 +703,15 @@ local function SampleTrackedUsable()
 end
 
 -- Returns shown, live. `live` means something moves with no event behind it.
--- A bag item's id reads secret in combat. GetSpellCooldown takes it, and isActive and
--- isOnGCD are NeverSecret. nil when unreadable or no id.
+-- A bag item's id reads secret in combat; GetSpellCooldown takes it. NeverSecret isActive only:
+-- isOnGCD can read true in a cooldown's last GCD. nil when unreadable or no id.
 local function ItemCdOn(id)
     if id == nil then return nil end
     local ok, cd = pcall(C_Spell.GetSpellCooldown, id)
     if not ok or not cd then return nil end
-    local act, gcd = cd.isActive, cd.isOnGCD
+    local act = cd.isActive
     if act == nil or issecretvalue(act) then return nil end
-    if gcd ~= nil and issecretvalue(gcd) then gcd = nil end
-    return act and gcd ~= true
+    return act
 end
 
 local function PaintIcon(ic, entry, cfg)

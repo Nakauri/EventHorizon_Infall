@@ -249,6 +249,7 @@ end
 -- Aura start times
 
 local auraStart = setmetatable({}, { __mode = "k" })
+local auraUpdatedAt = setmetatable({}, { __mode = "k" })
 
 -- Stamped on first assignment only. The hook fires on every RefreshData, and
 -- Blizzard calls ClearAuraInstanceInfo when the instance genuinely changes.
@@ -257,11 +258,82 @@ function AC.NoteAuraStart(frame)
 end
 
 function AC.ClearAuraStart(frame)
-    if frame then auraStart[frame] = nil end
+    if frame then auraStart[frame], auraUpdatedAt[frame] = nil, nil end
 end
 
 function AC.GetAuraStart(frame)
     return frame and auraStart[frame] or nil
+end
+
+-- Forever: a refresh keeps the aura instance and restarts its full length. The start moves
+-- when the aura's update and the player's own cast of it land within the window, either
+-- order. On the player only a self-only spell counts; others may have gone elsewhere.
+local REFRESH_WINDOW = 1.5
+local recentCasts = {}
+local usedCast = setmetatable({}, { __mode = "k" })
+
+local function PlainCdID(frame)
+    local cdID = FrameCdID(frame)
+    if cdID == nil or issecret(cdID) then return nil end
+    return cdID
+end
+
+local function SelfOnly(id)
+    local f = C_Spell and C_Spell.GetSpellInfo
+    if not f then return false end
+    local ok, info = pcall(f, id)
+    if not ok or type(info) ~= "table" then return false end
+    local r = info.maxRange
+    return r ~= nil and not issecret(r) and r == 0
+end
+
+-- The newest unused cast time this frame's aura can take, or nil.
+local function MatchingCast(frame, now)
+    local cdID = PlainCdID(frame)
+    local ids = cdID and AC.IdentityIDsForCooldown(cdID)
+    if not ids then return nil end
+    local uOk, unit = pcall(function() return frame.auraDataUnit end)
+    if not uOk or unit == nil or issecret(unit) then return nil end
+    local best, bestID
+    for castID, at in pairs(recentCasts) do
+        if now - at <= REFRESH_WINDOW and at ~= usedCast[frame] and (not best or at > best) then
+            for _, id in ipairs(ids) do
+                if id == castID or ns.SameSpellByName(id, castID) then best, bestID = at, castID break end
+            end
+        end
+    end
+    if not best or (unit == "player" and not SelfOnly(bestID)) then return nil end
+    return best
+end
+
+function AC.NoteAuraRefresh(frame)
+    if not ns.IS_FOREVER or not frame or auraStart[frame] == nil then return end
+    local now = GetTime()
+    local at = MatchingCast(frame, now)
+    if at then
+        auraStart[frame], usedCast[frame], auraUpdatedAt[frame] = now, at, nil
+    else
+        auraUpdatedAt[frame] = now
+    end
+end
+
+-- onMoved(cdID) runs for each aura whose start moved, so its row redraws.
+function AC.NoteOwnCast(spellID, onMoved)
+    if not ns.IS_FOREVER or type(spellID) ~= "number" or issecret(spellID) then return end
+    local now = GetTime()
+    for id, at in pairs(recentCasts) do
+        if now - at > REFRESH_WINDOW then recentCasts[id] = nil end
+    end
+    recentCasts[spellID] = now
+    for frame, upd in pairs(auraUpdatedAt) do
+        if now - upd > REFRESH_WINDOW then
+            auraUpdatedAt[frame] = nil
+        elseif auraStart[frame] ~= nil and MatchingCast(frame, now) == now then
+            auraStart[frame], usedCast[frame], auraUpdatedAt[frame] = upd, now, nil
+            local cdID = PlainCdID(frame)
+            if onMoved and cdID then onMoved(cdID) end
+        end
+    end
 end
 
 -- Spell identity
@@ -482,7 +554,7 @@ end
 
 -- Forever: a Cooldown Manager entry can name a passive while the stacks sit on a buff
 -- of the same name. Found by name while readable, then kept by id for later reads.
-local nameAuraID, entryName = {}, {}
+local nameAuraID, entryName, entrySpell = {}, {}, {}
 local function NamedAura(cdID)
     if not cdID then return nil end
     local known = nameAuraID[cdID]
@@ -500,14 +572,18 @@ local function NamedAura(cdID)
         local ok, n = false, nil
         if first then ok, n = pcall(C_Spell.GetSpellName, first) end
         name = (ok and type(n) == "string" and not issecret(n)) and n or false
-        if name then entryName[cdID] = name end
+        if name then entryName[cdID], entrySpell[cdID] = name, first end
     end
     if not name then return nil end
     local ok, aura = pcall(C_UnitAuras.GetAuraDataBySpellName, "player", name, "HELPFUL|PLAYER")
     if not ok or aura == nil or issecret(aura) then return nil end
     if IsOwnCopy(aura, true) == false then return nil end
     local sid = aura.spellId
-    if sid ~= nil and not issecret(sid) then nameAuraID[cdID] = sid end
+    if sid ~= nil and not issecret(sid) then
+        -- One name, two catalogue entries (zhCN Blood Fury and Bloodrage): not this entry's aura.
+        if ns.SameSpellByName and ns.SameSpellByName(sid, entrySpell[cdID]) == false then return nil end
+        nameAuraID[cdID] = sid
+    end
     return aura
 end
 
@@ -645,10 +721,37 @@ local function ResolveFillInner(frame, unit)
     return nil
 end
 
+-- Plain answer from a timer method; nil when absent, failing or secret.
+local function DurAsk(d, name)
+    local okF, fn = pcall(AC.Field, d, name)
+    if not okF or type(fn) ~= "function" then return nil end
+    local ok, v = pcall(fn, d)
+    if not ok or issecret(v) then return nil end
+    return v
+end
+
+-- A plain timer with nothing left to draw: zero length or ended. Secret or unanswerable is not spent.
+function AC.DurSpent(d)
+    if d == nil then return false end
+    if DurAsk(d, "HasSecretValues") ~= false then return false end
+    if DurAsk(d, "IsZero") == true then return true end
+    return DurAsk(d, "HasExpired") == true
+end
+
 function AC.ResolveFill(frame, unit)
     if not frame then return nil end
     lastVia = nil
     local kind, payload, resolved, estimated = ResolveFillInner(frame, unit)
+    -- A present aura with a plain zero length timer has no expiry: permanent, as the game counts it.
+    if kind == "durobj" and lastVia == "aura" and DurAsk(payload, "HasSecretValues") == false
+        and DurAsk(payload, "IsZero") == true then
+        lastVia = "aura-permanent"
+        kind, payload, resolved = "permanent", nil, nil
+    end
+    if kind == "durobj" and AC.DurSpent(payload) then
+        lastVia = (lastVia or "durobj") .. "-spent"
+        kind, payload, resolved = nil, nil, nil
+    end
     if fillVia[frame] ~= lastVia then fillVia[frame] = lastVia end
     -- Runs per lane per row at 30Hz, and FrameCdID builds a closure for its pcall.
     -- Nothing to clear on an empty table, which is the normal case.

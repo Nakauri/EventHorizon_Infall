@@ -166,12 +166,85 @@ function ns.TruncateZero(n)
     return nil
 end
 
+-- Some languages give two catalogue entries one name (zhCN Blood Fury and Bloodrage).
+-- name|originalIcon -> its class: icons one entry lists together are one class.
+local rankIcons, nameClasses, nameClassesRetry = {}, nil, 0
+local function PlainIcon(id)
+    local icon = rankIcons[id]
+    if icon == nil then
+        local ok, _, orig = pcall(C_Spell.GetSpellTexture, id)
+        if not ok or type(orig) ~= "number" or (issecretvalue and issecretvalue(orig)) then return false end
+        rankIcons[id] = orig
+        return orig
+    end
+    return icon
+end
+
+local function BuildNameClasses()
+    local CV = C_CooldownViewer
+    local getSet = CV and CV.GetCooldownViewerCategorySet
+    local getInfo = CV and CV.GetCooldownViewerCooldownInfo
+    if not (getSet and getInfo) then return nil end
+    local parent, anchor, any = {}, {}, false
+    local function Find(k)
+        while parent[k] ~= k do k = parent[k] end
+        return k
+    end
+    local function Member(sid)
+        if type(sid) ~= "number" or (issecretvalue and issecretvalue(sid)) then return end
+        local n, icon = PlainName(sid), PlainIcon(sid)
+        if not n or not icon then return end
+        local k = n .. "|" .. icon
+        if parent[k] == nil then parent[k] = k end
+        local a = anchor[n]
+        if a == nil then anchor[n] = k return end
+        local ra, rk = Find(a), Find(k)
+        if ra ~= rk then parent[rk] = ra end
+    end
+    for cat = 0, 3 do
+        local ok, ids = pcall(getSet, cat, true)
+        if ok and type(ids) == "table" then
+            for _, cdID in ipairs(ids) do
+                local okI, info = pcall(getInfo, cdID)
+                if okI and type(info) == "table" then
+                    any = true
+                    anchor = {}
+                    Member(info.spellID)
+                    if type(info.linkedSpellIDs) == "table" then
+                        for _, l in ipairs(info.linkedSpellIDs) do Member(l) end
+                    end
+                end
+            end
+        end
+    end
+    if not any then return nil end
+    local classes = {}
+    for k in pairs(parent) do classes[k] = Find(k) end
+    return classes
+end
+
+-- True when the catalogue lists both icons of one name under separate entries only.
+local function SeparateEntries(n, a, b)
+    local ia, ib = PlainIcon(a), PlainIcon(b)
+    if not ia or not ib or ia == ib then return false end
+    if not nameClasses and GetTime() >= nameClassesRetry then
+        nameClasses = BuildNameClasses()
+        if not nameClasses then nameClassesRetry = GetTime() + 2 end
+    end
+    if not nameClasses then return false end
+    local ca, cb = nameClasses[n .. "|" .. ia], nameClasses[n .. "|" .. ib]
+    return ca ~= nil and cb ~= nil and ca ~= cb
+end
+
+function ns.ClearNameClasses() nameClasses, nameClassesRetry = nil, 0 end
+
 function ns.SameSpellByName(a, b)
     if not ns.IS_FOREVER or a == nil or b == nil then return false end
     if (issecretvalue and (issecretvalue(a) or issecretvalue(b))) then return false end
     if a == b then return true end
     local na = PlainName(a)
-    return na and na == PlainName(b) or false
+    if not na or na ~= PlainName(b) then return false end
+    return not SeparateEntries(na, a, b)
 end
 
 -- Plain true or false for whether the player knows a spell; nil when it cannot be told.
@@ -695,6 +768,7 @@ cooldownCacheWatcher:RegisterEvent("COOLDOWN_VIEWER_DATA_LOADED")
 -- Forever: a newly trained rank is a new spell id for the same entry.
 if ns.IS_FOREVER then cooldownCacheWatcher:RegisterEvent("SPELLS_CHANGED") end
 cooldownCacheWatcher:SetScript("OnEvent", function()
+    ns.ClearNameClasses()
     if ns.AuraCompat and ns.AuraCompat.ClearIdentityCache then
         ns.AuraCompat.ClearIdentityCache()
     end

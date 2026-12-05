@@ -137,16 +137,14 @@ if AlphaCurve then
 end
 
 
--- Rebuilt whenever CONFIG.future changes. Built at file load it would capture
--- Core.lua's default forever: ApplyProfile runs later, from an event.
+-- Seconds left in, seconds drawn out; built once on first use.
 local BuffFillCurve
-local buffFillCurveFuture
 local function RebuildBuffFillCurve()
     if not (C_CurveUtil and C_CurveUtil.CreateCurve) then return end
-    if BuffFillCurve and buffFillCurveFuture == CONFIG.future then return end
+    if BuffFillCurve then return end
     BuffFillCurve = C_CurveUtil.CreateCurve()
-    buffFillCurveFuture = CONFIG.future
-    BuffFillCurve:AddPoint(0.0, CONFIG.future)
+    -- Zero left draws empty. Only an explicit permanent answer draws a lane full.
+    BuffFillCurve:AddPoint(0.0, 0.0)
     BuffFillCurve:AddPoint(0.01, 0.01)
     BuffFillCurve:AddPoint(3600, 3600)
 end
@@ -559,7 +557,7 @@ end
 local function IsZero(v) return v == 0 end
 
 -- Named for the same reason: pcall'd per pandemic row per frame.
-function EHF.PandemicIconOf(frame) return frame.PandemicIcon end
+function EHF.FrameCooldownID(frame) return frame.cooldownID end
 
 -- The engine re-snaps a texture after layout, which moves a 1px rule off its anchor.
 function ns.NoPixelSnap(tex)
@@ -1360,11 +1358,13 @@ local function CreateHiddenCooldown(rowRef, timerType)
         if timerType == "cd" then
             if rowRef.isChargeSpell then
                 -- Charge past lanes follow the charge count in the per-frame loop.
+                rowRef._cEpoch = nil
                 EHF.UpdateChargeState(rowRef)
                 EHF.UpdateDesaturation(rowRef)
             else
                 local sid = rowRef._cdFedID
-                if sid ~= nil and not issecretvalue(sid) then EHF.cdVerdict[sid] = false end
+                if sid ~= nil and not issecretvalue(sid) then EHF.cdVerdict[sid], EHF.cdHold[sid] = false, nil end
+                if ns.RecCdRow then ns.RecCdRow(rowRef, sid, false, "done") end
                 rowRef._cdRun = false
                 if rowRef.activeCdSlide then
                     EHF.DetachPastSlide(rowRef.activeCdSlide)
@@ -1376,29 +1376,17 @@ local function CreateHiddenCooldown(rowRef, timerType)
                 EHF.UpdateDesaturation(rowRef)
             end
         elseif timerType == "charge" then
+            rowRef._cEpoch = nil
             EHF.UpdateChargeState(rowRef)
             EHF.UpdateDesaturation(rowRef)
-        elseif timerType == "buff" then
-            if rowRef.activeBuffSlide then
-                EHF.DetachPastSlide(rowRef.activeBuffSlide)
-                rowRef.activeBuffSlide = nil
-            end
-            rowRef.activeBuffDuration = nil
-            rowRef.buffBar:Hide()
-        elseif timerType == "overlay" then
-            if rowRef.activeOverlaySlide then
-                EHF.DetachPastSlide(rowRef.activeOverlaySlide)
-                rowRef.activeOverlaySlide = nil
-            end
-            rowRef.activeBuffOverlayDuration = nil
-            if rowRef.buffBarOverlay then rowRef.buffBarOverlay:Hide() end
-        elseif timerType == "third" then
-            if rowRef.activeThirdSlide then
-                EHF.DetachPastSlide(rowRef.activeThirdSlide)
-                rowRef.activeThirdSlide = nil
-            end
-            rowRef.activeBuffThirdDuration = nil
-            if rowRef.buffBarThird then rowRef.buffBarThird:Hide() end
+        elseif timerType == "buff" or timerType == "overlay" or timerType == "third" then
+            -- A lane's timer ending only asks UpdateBuffState again; it never hides the lane itself.
+            -- A cleared timer has nothing to end. The ended one is remembered so no pass draws it again.
+            local fed = rowRef[hiddenKeys[timerType].ptr]
+            if fed == nil then return end
+            rowRef["_doneP_" .. timerType] = fed
+            if ns.RecBuffTrace then ns.RecBuffTrace(rowRef, timerType, "done") end
+            EHF.RecheckBuffLanes(rowRef)
         end
     end)
 
@@ -1451,7 +1439,11 @@ local function FeedHiddenCooldown(rowRef, timerType, durObj, clearIfZero)
     end
 
     -- Feed duration text cooldown alongside cd timer
-    if timerType == "cd" then FeedCdText(rowRef, durObj) end
+    if timerType == "cd" then
+        FeedCdText(rowRef, durObj)
+    elseif timerType ~= "charge" and ns.RecBuffTrace then
+        ns.RecBuffTrace(rowRef, timerType, durObj and "feed" or "clear")
+    end
 end
 
 function EHF.ArmPotionWindow(row, windowSeconds)
@@ -2266,6 +2258,8 @@ end
 local viewerScanDirty = true
 -- Weak keyed. Holds the cooldownID a hooked frame last received, or true.
 local hookedAuraFrames = setmetatable({}, { __mode = "k" })
+-- Weak keyed. True while Blizzard shows that item frame's pandemic state (its own call, a plain moment).
+local pandemicOn = setmetatable({}, { __mode = "k" })
 
 local function MarkBuffDirtyForCdID(cdID)
     for _, row in ipairs(cooldownBars) do
@@ -2280,8 +2274,13 @@ end
 function EHF.InstallBuffFrameHooks(frame)
     if hookedAuraFrames[frame] then return end
     hookedAuraFrames[frame] = true
+    if frame.ShowPandemicStateFrame and frame.HidePandemicStateFrame then
+        hooksecurefunc(frame, "ShowPandemicStateFrame", function(self) pandemicOn[self] = true end)
+        hooksecurefunc(frame, "HidePandemicStateFrame", function(self) pandemicOn[self] = nil end)
+    end
     if frame.SetCooldownID then
         hooksecurefunc(frame, "SetCooldownID", function(self, cdID)
+            pandemicOn[self] = nil
             if not cdID then return end
             local okV, viewer = pcall(function() return self.viewerFrame end)
             if not okV or not viewer then return end
@@ -2331,6 +2330,17 @@ function EHF.InstallBuffFrameHooks(frame)
                 if ns.StackGate_NoteAuraSet then ns.StackGate_NoteAuraSet(cdID) end
                 MarkBuffDirtyForCdID(cdID)
             end
+        end)
+    end
+    -- Blizzard's own call when this item's aura changes (stacks included): a plain moment,
+    -- so a gated lane's past starts a new segment with the count read now.
+    if frame.OnUnitAuraUpdatedEvent then
+        hooksecurefunc(frame, "OnUnitAuraUpdatedEvent", function(self)
+            AC.NoteAuraRefresh(self)
+            local cdID = self.cooldownID
+            if cdID == nil or issecretvalue(cdID) then return end
+            if ns.StackGate_NoteAuraSet then ns.StackGate_NoteAuraSet(cdID) end
+            MarkBuffDirtyForCdID(cdID)
         end)
     end
     if frame.ClearAuraInstanceInfo then
@@ -2546,9 +2556,26 @@ end
 -- (Trueshot to Moonlight Chakram and back) reads the answer for the spell it now shows.
 -- Secret ids (bag items in combat) cannot key a table and keep it on the row.
 EHF.cdVerdict = {}
+-- Moves on every charge or cooldown event and own cast; a charge row re-reads when it moved.
+EHF.chargeEpoch = 0
+-- A cooldown with under one GCD left reads isOnGCD once a GCD outlasts it. Its verdict is
+-- held through that GCD, at most 1.5 s: the spell stays locked until the GCD ends.
+EHF.cdHold = {}
+
+function EHF.SampledVerdict(sid, active, onGcd)
+    if not active then EHF.cdHold[sid] = nil return false end
+    if onGcd ~= true then EHF.cdHold[sid] = nil return true end
+    if EHF.cdVerdict[sid] ~= true then return false end
+    local hold = EHF.cdHold[sid]
+    if not hold then EHF.cdHold[sid] = GetTime() + 1.5 return true end
+    return GetTime() < hold
+end
 
 local function SetVerdict(row, spellID, v, src)
-    if spellID ~= nil and not issecretvalue(spellID) then EHF.cdVerdict[spellID] = v end
+    if spellID ~= nil and not issecretvalue(spellID) then
+        EHF.cdVerdict[spellID] = v
+        if not v then EHF.cdHold[spellID] = nil end
+    end
     if ns.RecCdRow and row._cdRun ~= v then ns.RecCdRow(row, spellID, v, src) end
     row._cdRun = v
 end
@@ -2574,6 +2601,8 @@ function EHF.RowCdRunning(row, spellID)
         v = true
     end
     v = v == true
+    local hold = v and spellID ~= nil and not issecretvalue(spellID) and EHF.cdHold[spellID]
+    if hold and GetTime() >= hold then v = false end
     SetVerdict(row, spellID, v, "flags")
     return v
 end
@@ -2581,11 +2610,10 @@ end
 local function SampleOne(row, spellID)
     local active, onGcd = CdFlags(spellID)
     if active == nil then return end
-    local v = (active and onGcd ~= true) and true or false
     if spellID ~= nil and not issecretvalue(spellID) then
-        EHF.cdVerdict[spellID] = v
+        EHF.cdVerdict[spellID] = EHF.SampledVerdict(spellID, active, onGcd)
     else
-        SetVerdict(row, spellID, v, "event")
+        SetVerdict(row, spellID, (active and onGcd ~= true) and true or false, "event")
     end
 end
 
@@ -2595,7 +2623,7 @@ function EHF.SampleCdVerdicts()
     -- Ids a row no longer shows are re-read too, so an old answer never outlives its spell.
     for sid in pairs(EHF.cdVerdict) do
         local active, onGcd = CdFlags(sid)
-        if active ~= nil then EHF.cdVerdict[sid] = (active and onGcd ~= true) and true or false end
+        if active ~= nil then EHF.cdVerdict[sid] = EHF.SampledVerdict(sid, active, onGcd) end
     end
     for _, row in ipairs(cooldownBars) do
         if not row.isChargeSpell and not row._equipSlot and row.extrasType ~= "custom" then
@@ -2803,6 +2831,9 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
     else
         kind, payload = AC.ResolveFill(buffEntry.frame, buffEntry.unit)
     end
+    if kind == "durobj" and payload ~= nil and payload == row["_doneP_" .. lane.timer] then
+        kind, payload = nil, nil
+    end
     if kind == "permanent" then
         row[lane.dur] = nil
         row[lane.mirror] = nil
@@ -2852,8 +2883,18 @@ function EHF.IdentityShared(mapCdID, rowCdID)
     return false
 end
 
+-- A lane timer reached its end. A call from inside UpdateBuffState waits for the next poll.
+function EHF.RecheckBuffLanes(row)
+    if row._buffBusyAt == GetTime() then
+        row._buffDirty = true
+        return
+    end
+    EHF.UpdateBuffState(row, buffMapProxy)
+end
+
 function EHF.UpdateBuffState(row, buffViewerFrames)
     if row.isExtras and row.extrasType ~= "custom" then return end
+    row._buffBusyAt = GetTime()
     -- Each mapping entry owns a fixed lane: [1] = primary, [2] = overlay, [3] = third.
     wipe(_buffLanes)
     local mappings = row.cooldownID and CONFIG.buffMappings and (CONFIG.buffMappings[row.cooldownID] or CONFIG.buffMappings[row.baseSpellID] or CONFIG.buffMappings[row.spellID])
@@ -3083,6 +3124,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
     row._windowEndsBuff = primaryBuff and primaryBuff.reactiveEnds or nil
     local potionWindowLive = row._potionWindowExpiry and GetTime() < row._potionWindowExpiry
         and not (primaryBuff and primaryBuff.timerDurObj)
+        and not (row._doneP_buff ~= nil and row._doneP_buff == row.activeBuffDuration)
     local laneRoute = "none"
     if potionWindowLive then
         -- Owned by the window. Reapplying it each tick makes the bar strobe.
@@ -3103,6 +3145,9 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 fillKind, fillPayload, resolvedUnit =
                     AC.ResolveFill(primaryBuff.frame, primaryBuff.unit)
             end
+            if fillKind == "durobj" and fillPayload ~= nil and fillPayload == row._doneP_buff then
+                fillKind, fillPayload = nil, nil
+            end
             if resolvedUnit and resolvedUnit ~= primaryBuff.unit then
                 primaryBuff.unit = resolvedUnit
             end
@@ -3113,7 +3158,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 -- Full bar, no animation
                 row.activeBuffDuration = nil
                 row._auraMirrorCdID = nil
-                row.cachedPandemicIcon = nil
+                row.cachedPandemicOwner = nil
                 if row.buffPandemicAnim and row.buffPandemicAnim:IsPlaying() then
                     row.buffPandemicAnim:Stop()
                     row.buffBar:SetAlpha(1.0)
@@ -3132,13 +3177,13 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 row._auraMirrorCdID = (fillKind == "mirror") and primaryBuff.frame.cooldownID or nil
 
                 if CONFIG.pandemicPulse then
-                    row.cachedPandemicIcon = primaryBuff.frame
-                        and primaryBuff.frame.PandemicIcon or nil
-                    row.cachedPandemicOwner = row.cachedPandemicIcon and primaryBuff.frame or nil
+                    row.cachedPandemicOwner = primaryBuff.frame
+                    local panID = primaryBuff.frame and primaryBuff.frame.cooldownID
+                    row.cachedPandemicCdID = (panID ~= nil and not issecretvalue(panID)) and panID or nil
                 else
-                    row.cachedPandemicIcon = nil
+                    row.cachedPandemicOwner = nil
                 end
-                if not row.cachedPandemicIcon and row.buffPandemicAnim:IsPlaying() then
+                if not row.cachedPandemicOwner and row.buffPandemicAnim:IsPlaying() then
                     row.buffPandemicAnim:Stop()
                     row.buffBar:SetAlpha(1.0)
                 end
@@ -3160,7 +3205,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 row.activeBuffDuration = nil
                 row._auraMirrorCdID = nil
                 row.resolvedBuffColor = nil
-                row.cachedPandemicIcon = nil
+                row.cachedPandemicOwner = nil
                 row.trackedBuffAuraInstanceID = nil
                 row.secretAuraSpellId = nil
                 FeedHiddenCooldown(row, "buff", nil)
@@ -3177,7 +3222,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
         row.activeBuffDuration = nil
         row._auraMirrorCdID = nil
         row.resolvedBuffColor = nil
-        row.cachedPandemicIcon = nil
+        row.cachedPandemicOwner = nil
         row.trackedBuffAuraInstanceID = nil
         if not row._glowGatedVariant then
             row.secretAuraSpellId = nil
@@ -3191,8 +3236,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
     if ns.StackGate_FeedLanes then
         ns.StackGate_FeedLanes(row, mappings, primaryBuff, overlayBuff, thirdBuff, potionWindowLive)
     end
-
-
+    row._buffBusyAt = nil
 end
 
 function EHF.UpdateStackText(row, buffViewerFrames)
@@ -3559,7 +3603,13 @@ local function FillBuffLaneBar(row, lane, interp)
         else
             ok, val = pcall(dur.GetRemainingDuration, dur)
         end
-        if ok then bar:SetValue(val, interp) else bar:Hide() end
+        if ok then
+            bar:SetValue(val, interp)
+        else
+            -- Unknown, not ended: draw nothing and let UpdateBuffState decide.
+            bar:SetValue(0)
+            row._buffDirty = true
+        end
     end
 end
 
@@ -3620,7 +3670,21 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
             -- CD past slide
             if not row.isChargeSpell and row.hidden_cd then
                 local cdActive = ns.PlainShown(row.hidden_cd)
-                if cdActive == nil then cdActive = row._cdRun == true end
+                if cdActive == nil then
+                    cdActive = row._cdRun == true
+                    -- A live trail on a secret frame ends when NeverSecret isActive does (10 Hz):
+                    -- the game sends no event at a natural end, and a reset may fire no done.
+                    local t = row.activeCdSlide and cdActive and GetTime()
+                    if t and t >= (row._cdOracleAt or 0) then
+                        row._cdOracleAt = t + 0.1
+                        local active = CdFlags(row._cdFedID)
+                        if ns.RecCdOracle then ns.RecCdOracle(row, row._cdFedID, active) end
+                        if active == false then
+                            SetVerdict(row, row._cdFedID, false, "oracle")
+                            cdActive = false
+                        end
+                    end
+                end
                 if cdActive and not row.activeCdSlide then
                     row.activeCdSlide = EHF.SpawnPastSlide(row, row.pastCdClip, GetCooldownColor(row), row.cdBar.fullHeight or CONFIG.height, 0)
                 elseif not cdActive and row.activeCdSlide then
@@ -3635,9 +3699,20 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
 
             -- Charge bars
             if row.isChargeSpell and row.depletedWrapper then
-                -- Per-frame charge count feed
-                local cOk, cInfo = pcall(C_Spell.GetSpellCharges, row.spellID)
-                if cOk then FeedChargeIndicators(row, cInfo) end
+                -- Read on a charge event, a hidden timer ending, a not active confirmation,
+                -- and at 4 Hz otherwise: SPELL_UPDATE_CHARGES has skipped proc charges before.
+                local tickNow = GetTime()
+                local fresh = row._cEpoch ~= EHF.chargeEpoch or tickNow >= (row._cNext or 0)
+                    or row._chargeOffReads == 1 or row._cSpell ~= row.spellID
+                if fresh then
+                    row._cEpoch, row._cNext, row._cSpell = EHF.chargeEpoch, tickNow + 0.25, row.spellID
+                    local okC, info = pcall(C_Spell.GetSpellCharges, row.spellID)
+                    row._cInfo = okC and info or nil
+                    if ns.RecChargeRead then ns.RecChargeRead(row) end
+                    if row._cInfo then FeedChargeIndicators(row, row._cInfo) end
+                end
+                local cInfo = row._cInfo
+                local cOk = cInfo ~= nil
 
                 local chargeDurObj = row._chargeDurObj
 
@@ -3699,19 +3774,22 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
 
                 -- Past: the top and middle lanes are the ChargePast delay line. The bottom
                 -- lane is a slide keyed on isActive, which is NeverSecret.
-                local rInfo = cOk and cInfo and cInfo.maxCharges and cInfo or nil
-                if not rInfo and row.baseSpellID and row.baseSpellID ~= row.spellID then
-                    local okB, baseInfo = pcall(C_Spell.GetSpellCharges, row.baseSpellID)
-                    rInfo = okB and baseInfo or nil
+                if fresh then
+                    local rInfo = cOk and cInfo.maxCharges and cInfo or nil
+                    if not rInfo and row.baseSpellID and row.baseSpellID ~= row.spellID then
+                        local okB, baseInfo = pcall(C_Spell.GetSpellCharges, row.baseSpellID)
+                        rInfo = okB and baseInfo or nil
+                    end
+                    row._cBottomActive = rInfo and rInfo.isActive == true or false
+                    -- Two not active reads in a row end it, so one failed read cannot split the slide.
+                    if row._cBottomActive then
+                        row._chargeOffReads = 0
+                    else
+                        row._chargeOffReads = (row._chargeOffReads or 0) + 1
+                    end
                 end
-                local bottomActive = rInfo and rInfo.isActive == true
+                local bottomActive = row._cBottomActive
                 local pastOn = CONFIG.showPastBars and (CONFIG.past or 0) > 0 and not row._chargeDurUnknown
-                -- Two not active reads in a row end it, so one failed read cannot split the slide.
-                if bottomActive then
-                    row._chargeOffReads = 0
-                else
-                    row._chargeOffReads = (row._chargeOffReads or 0) + 1
-                end
                 local laneH = row.cdBar.laneHeight or ((CONFIG.height / 2) - 0.5)
                 if pastOn and bottomActive and not row.activeChargeSlide then
                     row.activeChargeSlide = EHF.SpawnPastSlide(row,
@@ -3745,16 +3823,14 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
                 end
             end
 
-            -- Pandemic polling. cachedPandemicIcon is the game's own PandemicIcon,
-            -- which exists only during the window, so its shown state is the
-            -- answer and involves no secret value.
-            if row.cachedPandemicIcon and CONFIG.pandemicPulse then
-                -- The icon is pooled: once released it can be shown for another aura.
-                local ownOk, ownIcon = pcall(EHF.PandemicIconOf, row.cachedPandemicOwner)
-                local panShown = false
-                if ownOk and ownIcon == row.cachedPandemicIcon then
-                    panShown = ns.PlainShown(row.cachedPandemicIcon) == true
-                end
+            -- Pandemic pulse: Blizzard's own Show/HidePandemicStateFrame calls, hooked per item
+            -- frame (pandemicOn), so no shown state is read and no capture timing matters.
+            local panOwner = row.cachedPandemicOwner
+            if panOwner and CONFIG.pandemicPulse then
+                -- The frame is pooled: once re-pointed it belongs to another aura.
+                local idOk, cdID = pcall(EHF.FrameCooldownID, panOwner)
+                local owned = idOk and cdID ~= nil and not issecretvalue(cdID) and cdID == row.cachedPandemicCdID
+                local panShown = owned and pandemicOn[panOwner] == true
                 if panShown then
                     if not row.buffPandemicAnim:IsPlaying() then
                         row.buffPandemicAnim:Play()
@@ -3764,8 +3840,8 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
                         row.buffPandemicAnim:Stop()
                         row.buffBar:SetAlpha(1.0)
                     end
-                    if not panOk then
-                        row.cachedPandemicIcon = nil
+                    if not owned then
+                        row.cachedPandemicOwner = nil
                     end
                 end
             end
@@ -3833,8 +3909,7 @@ local function ResetBarState(bar)
     bar.resolvedBuffColor = nil
     bar.resolvedOverlayColor = nil
     bar.resolvedThirdColor = nil
-    bar.cachedPandemicIcon = nil
-    bar.cachedPandemicOwner = nil
+    bar.cachedPandemicOwner, bar.cachedPandemicCdID = nil, nil
     if bar.buffPandemicAnim and bar.buffPandemicAnim:IsPlaying() then
         bar.buffPandemicAnim:Stop()
         bar.buffBar:SetAlpha(1.0)
@@ -3848,6 +3923,7 @@ local function ResetBarState(bar)
     bar.lastPtr_buff = nil
     bar.lastPtr_overlay = nil
     bar.lastPtr_third = nil
+    bar._doneP_buff, bar._doneP_overlay, bar._doneP_third = nil, nil, nil
     if bar.hidden_cd then bar.hidden_cd:SetCooldown(0, 0) end
     if bar.hidden_charge then bar.hidden_charge:SetCooldown(0, 0) end
     if bar.hidden_buff then bar.hidden_buff:SetCooldown(0, 0) end
@@ -3902,7 +3978,7 @@ local function ResetBarState(bar)
     bar.activeOverlaySlide = nil
     bar.activeThirdSlide = nil
     bar.activeChargeSlide = nil
-    bar._chargeOffReads = nil
+    bar._chargeOffReads, bar._cSpell = nil, nil
     bar.chargeText:Hide()
     bar.stackText:Hide()
     if bar.variantNameText then bar.variantNameText:Hide() end
@@ -5255,13 +5331,16 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
             end
         end
 
+        EHF.chargeEpoch = EHF.chargeEpoch + 1
         if event == "SPELL_UPDATE_COOLDOWN" then EHF.SampleCdVerdicts() end
         UpdateBars()
 
     elseif event == "UNIT_SPELLCAST_SUCCEEDED" then
         local _, _, spellID = ...
+        EHF.chargeEpoch = EHF.chargeEpoch + 1
 
         if ns.NoteRuneCast then ns.NoteRuneCast(spellID) end
+        AC.NoteOwnCast(spellID, MarkBuffDirtyForCdID)
 
         -- Every charge row the cast belongs to refreshes, extras included; custom timers
         -- and tick marks are armed by the row's own cast only.
@@ -5538,7 +5617,7 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
             viewerScanDirty = true
             local chargeCountMoved = false
             for _, row in ipairs(cooldownBars) do
-                row.cachedPandemicIcon = nil
+                row.cachedPandemicOwner = nil
                 -- Detach active slides so they drift off naturally
                 for _, key in ipairs(K.SLIDE_KEYS) do
                     -- Exception: the bottom charge slide follows isActive, which cannot jam.
@@ -5590,7 +5669,7 @@ EH_Parent:SetScript("OnEvent", function(self, event, ...)
         if ns.TickTargetSwap then ns.TickTargetSwap(cooldownBars) end
         -- Clear pandemic icon refs so OnUpdate doesn't poll stale target frames
         for _, row in ipairs(cooldownBars) do
-            row.cachedPandemicIcon = nil
+            row.cachedPandemicOwner = nil
             if row.rangeSpell then EHF.UpdateCustomRange(row) end
         end
         lastUnitAuraUpdate = 0
