@@ -592,7 +592,10 @@ function ns.CopyIconsFromProfile(srcKey)
         local cur = id and CONFIG.buffMappings[id]
         local open = type(cur) ~= "table" or next(cur) == nil
             or (ns.PairingAutoShaped(cur) and not ns.PairingAutoShaped(new))
-        if type(new) == "table" and next(new) ~= nil and open and not PairingCleared(id) then
+        if entry.ownBuffs then
+            -- Its pairing travels inside the entry; the bar's is left alone.
+            if type(entry.buffMaps) == "table" and next(entry.buffMaps) ~= nil then paired = paired + 1 end
+        elseif type(new) == "table" and next(new) ~= nil and open and not PairingCleared(id) then
             CONFIG.buffMappings[id] = DeepCopy(new)
             paired = paired + 1
         end
@@ -3426,13 +3429,13 @@ local function BuildStacksTab(contentArea, tabFrames)
         stacksFlow.Add(CreateSectionHeader(stacksContent, text), pred, 6, nil, true, 10)
     end
 
-    local function AddStacksDescription(text)
+    local function AddStacksDescription(text, pred)
         local desc = stacksContent:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
         desc:SetWidth(500)
         desc:SetJustifyH("LEFT")
         desc:SetSpacing(2)
         desc:SetText(text)
-        stacksFlow.Add(desc, nil, 6, nil, true)
+        stacksFlow.Add(desc, pred, 6, nil, true)
     end
     local function SIOn() return CONFIG.stackIndicators end
 
@@ -3473,6 +3476,7 @@ local function BuildStacksTab(contentArea, tabFrames)
         CONFIG.stackIndicators = v
         if ns.RebuildStackIndicators then ns.RebuildStackIndicators() end
         ns.SaveCurrentProfile()
+        if v and stacksFlow.reveal then stacksFlow.reveal() end
         stacksFlow.Relayout()
     end)
     AddStacksWidget(enableCheck)
@@ -3577,13 +3581,14 @@ local function BuildStacksTab(contentArea, tabFrames)
     end)
 
     -- Section 4: Configured Indicators
-    AddStacksHeader("Configured Indicators")
-    AddStacksDescription("Each tracked aura shows its icon, name, max stacks and position. Use colour zones to assign different colours at different stack counts (IE green at 1, yellow at 2, red at 3). Set an overflow value to layer a second colour for stacks beyond the base max.")
+    -- Sections 4 to 6 draw nothing while the switch is off, so they reveal with it.
+    AddStacksHeader("Configured Indicators", SIOn)
+    AddStacksDescription("Each tracked aura shows its icon, name, max stacks and position. Use colour zones to assign different colours at different stack counts (IE green at 1, yellow at 2, red at 3). Set an overflow value to layer a second colour for stacks beyond the base max.", SIOn)
 
     local siListContainer = CreateFrame("Frame", nil, stacksContent)
     siListContainer:SetSize(520, 1)
     local siListTopY = 0
-    local siListItem = AddStacksWidget(siListContainer)
+    local siListItem = AddStacksWidget(siListContainer, SIOn)
 
     local siRowFrames = {}
     local RefreshStacksGrid
@@ -4170,6 +4175,10 @@ local function BuildStacksTab(contentArea, tabFrames)
     end
 
     UpdateStacksContentHeight = function()
+        if not SIOn() then
+            stacksContent:SetHeight((stacksFlow.bottom or 0) + 20)
+            return
+        end
         local h = siListTopY + siListContainer:GetHeight()
                 + 16 + 22 + 6 + gridDesc:GetStringHeight() + 8 + gridContainer:GetHeight()
                 + 16 + 22 + 6 + powerDesc:GetStringHeight() + 8 + powerContainer:GetHeight() + 20
@@ -4498,8 +4507,18 @@ local function BuildStacksTab(contentArea, tabFrames)
 
     RebuildSIListUI()
 
+    -- Shown only. The list and its entries stay in CONFIG while hidden.
+    stacksFlow.reveal = function()
+        RebuildSIListUI()
+        RefreshStacksGrid()
+        RefreshPowerTypeGrid()
+    end
+    stacksFlow.tail = { gridHeader, gridDesc, gridContainer, powerHeader, powerDesc, powerContainer }
+
     -- The list and the sections anchored under it set the content height.
     stacksFlow.after = function()
+        local on = SIOn() and true or false
+        for _, f in ipairs(stacksFlow.tail) do f:SetShown(on) end
         siListTopY = siListItem.y or siListTopY
         UpdateStacksContentHeight()
     end

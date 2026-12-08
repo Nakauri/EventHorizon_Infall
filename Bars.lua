@@ -3370,8 +3370,17 @@ local buffViewerWarningShown = false
 
 local function UpdateBars()
     local now = GetTime()
-    if now - lastUpdateBarsTime < 0.016 then return end
+    if now - lastUpdateBarsTime < 0.016 then
+        -- Too soon after the last pass: run again on a later frame instead of losing this one.
+        -- In combat nothing else re-runs it until the next event (audit 12-05, confirmed).
+        if not EHF.updatePending then
+            EHF.updatePending = true
+            if ns.RecCount then ns.RecCount("updatedeferred", 0) end
+        end
+        return
+    end
     lastUpdateBarsTime = now
+    EHF.updatePending = nil
 
     local cooldownViewerFrames = EHF.ScanViewerFrames()
     local buffViewerFrames = buffMapProxy
@@ -3615,6 +3624,7 @@ end
 
 EH_Parent:SetScript("OnUpdate", function(self, elapsed)
     updateTimer = updateTimer + elapsed
+    if EHF.updatePending then UpdateBars() end
 
     -- 10Hz buff data polling
     buffPollTimer = buffPollTimer + elapsed

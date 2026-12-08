@@ -126,9 +126,23 @@ function AC.SetEstimateAllowed(spellID, allowed)
     InfallDB.auraEstimateOff[spellID] = (not allowed) and true or nil
 end
 
+-- The game data gives this aura a positive length, so it can never be permanent.
+function AC.ProvablyTimed(spellID)
+    return ns.AuraTimed ~= nil and ns.AuraTimed(spellID) == true
+end
+
+-- A saved flag on a provably timed aura is ignored, not deleted; reported once a session.
+local overruled = {}
 function AC.LearnedPermanent(spellID)
-    if not spellID then return false end
-    return learnedPermanent[spellID] == true
+    if not spellID or learnedPermanent[spellID] ~= true then return false end
+    if not AC.ProvablyTimed(spellID) then return true end
+    if not overruled[spellID] then
+        overruled[spellID] = true
+        if ns.Report and ns.Report.Log then
+            ns.Report.Log("permflag overruled " .. tostring(spellID) .. " (saved permanent, game data timed)")
+        end
+    end
+    return false
 end
 
 -- Drops learned aura state. It lives in SavedVariables, so a reinstall does not clear it.
@@ -216,7 +230,12 @@ function AC.Learn(frame)
         learnedPermanent[spellID] = nil
         learnedDuration[spellID] = dur
         learnedInstance[spellID] = iid
+    elseif perm == true and AC.ProvablyTimed(spellID) then
+        -- Neither written nor deleted: a wrong timed set must stay undoable by regenerating it.
     elseif perm == true then
+        if learnedPermanent[spellID] ~= true and ns.Report and ns.Report.Log then
+            ns.Report.Log("permflag learned " .. tostring(spellID) .. " (zero length sighting)")
+        end
         learnedPermanent[spellID] = true
         learnedDuration[spellID] = nil
         learnedInstance[spellID] = iid

@@ -898,12 +898,14 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
 
     -- Pairing, on the row
 
-    local function MappingsFor(cooldownID)
-        return CONFIG.buffMappings and CONFIG.buffMappings[cooldownID] or nil
+    -- The list an icon's Buff 1 to 3 edit: its bar's, or its own when it keeps one.
+    local function MappingsFor(entry)
+        if entry.ownBuffs then return entry.buffMaps end
+        return CONFIG.buffMappings and CONFIG.buffMappings[EntryID(entry)] or nil
     end
 
-    local function ClearSlot(cooldownID, idx)
-        local m = MappingsFor(cooldownID)
+    local function ClearSlot(entry, idx)
+        local m = MappingsFor(entry)
         if m and m[idx] then
             table.remove(m, idx)
             refreshAll()
@@ -911,14 +913,21 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
         end
     end
 
-    local function AssignSlot(cooldownID, idx)
+    local function AssignSlot(entry, idx)
         if not selectedBuff then
             statusText:SetText("|cff88bbffPick a buff from the Buffs pool first.|r")
             return
         end
-        CONFIG.buffMappings = CONFIG.buffMappings or {}
-        local m = CONFIG.buffMappings[cooldownID]
-        if not m then m = {} CONFIG.buffMappings[cooldownID] = m end
+        local cooldownID = EntryID(entry)
+        local m = MappingsFor(entry)
+        if not m and entry.ownBuffs then
+            m = {}
+            entry.buffMaps = m
+        elseif not m then
+            CONFIG.buffMappings = CONFIG.buffMappings or {}
+            m = {}
+            CONFIG.buffMappings[cooldownID] = m
+        end
         -- Slots fill in order, matching how the Bars tab treats its lanes.
         -- Unit and colour are written here too, or a debuff paired from this tab
         -- resolves on the wrong unit and draws in the buff colour.
@@ -943,6 +952,8 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
         slot:SetScript("OnEnter", function(self)
             GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
             GameTooltip:SetText(self.pairName or ("Buff " .. index))
+            local own = self.entry and self.entry.ownBuffs
+            GameTooltip:AddLine(own and "This icon only" or "Shared with its bar", 0.6, 0.6, 0.6)
             if self.pairName then
                 GameTooltip:AddLine("Right click to clear", 0.5, 0.8, 0.5)
             elseif selectedBuff then
@@ -1079,7 +1090,18 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
             "Draws the game's own proc art around this icon when it lights up. The Highlighted state decides whether it shows at all, and how strongly.")
         glow:SetPoint("TOPLEFT", 268, -34)
 
-        local endY, RefreshPages, PreviewState = BuildLookPages(body, 72, scope, 536)
+        local shared = CreateCheckbox(body, "Use its bar's buffs", nil,
+            not entry.ownBuffs, function(v)
+                local e = scope()
+                if e then e.ownBuffs = (not v) or nil end
+                refreshAll()
+                Apply()
+            end,
+            "On: Buff 1 to 3 are the same as this ability's bar, and changing them in either place changes both. Off: this icon has its own Buff 1 to 3, set in its row, and with none it never shows a buff. The bar keeps its buffs either way. Reset empties the icon's own.")
+        shared:SetPoint("TOPLEFT", gcd, "BOTTOMLEFT", 0, -4)
+
+        local endY, RefreshPages, PreviewState = BuildLookPages(body,
+            34 + gcd:GetHeight() + 4 + shared:GetHeight() + 2, scope, 536)
 
         local function ApplyPreview()
             if not m:IsShown() then return end
@@ -1101,9 +1123,12 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
                 e.states = nil
                 e.ignoreGCD = nil
                 e.glow = nil
+                e.ownBuffs = nil
+                e.buffMaps = nil
             end
             gcd:SetChecked(GcdValue(e))
             glow:SetChecked(GlowValue(e))
+            shared:SetChecked(not (e and e.ownBuffs))
             RefreshPages()
             refreshAll()
             Apply()
@@ -1115,6 +1140,7 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
             if not e then m:Hide() return end
             gcd:SetChecked(GcdValue(e))
             glow:SetChecked(GlowValue(e))
+            shared:SetChecked(not e.ownBuffs)
             RefreshPages()
             ApplyPreview()
         end
@@ -1248,9 +1274,9 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
             row.icon:SetTexture(rIcon or 134400)
             row.name:SetText(rName or ("ID:" .. tostring(EntryID(entry))))
 
-            local cdID = EntryID(entry)
-            local m = MappingsFor(cdID)
+            local m = MappingsFor(entry)
             for k, slot in ipairs(row.slots) do
+                slot.entry = entry
                 local mapData = m and m[k]
                 local bcd = mapData and mapData.buffCooldownIDs and mapData.buffCooldownIDs[1]
                 if bcd then
@@ -1265,12 +1291,13 @@ function ns.BuildIconsTab(contentArea, tabFrames, helpers)
                 end
                 slot.selectionGlow:SetShown(selectedBuff ~= nil and not bcd)
                 slot:SetScript("OnClick", function(_, button)
-                    if button == "RightButton" then ClearSlot(cdID, k) else AssignSlot(cdID, k) end
+                    if button == "RightButton" then ClearSlot(entry, k) else AssignSlot(entry, k) end
                 end)
             end
 
             row.overridden:SetShown((entry.states ~= nil and next(entry.states) ~= nil)
-                or entry.ignoreGCD ~= nil or entry.glow ~= nil)
+                or entry.ignoreGCD ~= nil or entry.glow ~= nil or entry.ownBuffs ~= nil
+                or entry.buffMaps ~= nil)
 
             row.entry = entry
             row:ClearAllPoints()

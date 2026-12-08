@@ -1127,7 +1127,9 @@ local function PlanAll(cfg, T, defaults)
             local x = e.cooldownID
             if T(x) and not veto[x] then
                 -- A class default pairing exists in every spec, so it never holds an icon back.
-                local paired = (Filled(bm[x]) and not SameValue(bm[x], dbm[x])) or cl[x] ~= nil
+                -- An icon with its own list carries it, so its bar's pairing never holds it either.
+                local paired = not e.ownBuffs
+                    and ((Filled(bm[x]) and not SameValue(bm[x], dbm[x])) or cl[x] ~= nil)
                 if (paired and not plans.pairings[x])
                     or (cfg.customIcons and cfg.customIcons[x] ~= nil and not plans.customIcons[x]) then
                     veto[x] = "icon-pairing"
@@ -1154,31 +1156,42 @@ local function MoveKeys(t, plan, res)
     end
 end
 
+local function LocalizeBuffLists(maps, T, veto, res)
+    for _, m in pairs(maps) do
+        local list = type(m) == "table" and m.buffCooldownIDs
+        if type(list) == "table" then
+            for i, v in ipairs(list) do
+                local y = T(v)
+                if y and not veto[v] then
+                    local dup = false
+                    for _, w in ipairs(list) do
+                        if w == y then dup = true break end
+                    end
+                    if dup then
+                        res.kept = res.kept + 1
+                        res.reasons["in-list"] = (res.reasons["in-list"] or 0) + 1
+                    else
+                        list[i] = y
+                        Moved(res, v)
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function LocalizeValues(cfg, T, veto, defaults, res)
     local dbm = defaults and defaults.pairings or {}
     for k, maps in pairs(cfg.buffMappings or {}) do
         if type(maps) == "table" and not T(k) and not SameValue(maps, dbm[k]) then
-            for _, m in pairs(maps) do
-                local list = type(m) == "table" and m.buffCooldownIDs
-                if type(list) == "table" then
-                    for i, v in ipairs(list) do
-                        local y = T(v)
-                        if y and not veto[v] then
-                            local dup = false
-                            for _, w in ipairs(list) do
-                                if w == y then dup = true break end
-                            end
-                            if dup then
-                                res.kept = res.kept + 1
-                                res.reasons["in-list"] = (res.reasons["in-list"] or 0) + 1
-                            else
-                                list[i] = y
-                                Moved(res, v)
-                            end
-                        end
-                    end
-                end
-            end
+            LocalizeBuffLists(maps, T, veto, res)
+        end
+    end
+    -- An icon's own buff list moves with it; there are no defaults to keep.
+    for _, e in ipairs(cfg.iconList or {}) do
+        if type(e) == "table" and type(e.buffMaps) == "table"
+            and (e.cooldownID == nil or T(e.cooldownID) == nil) then
+            LocalizeBuffLists(e.buffMaps, T, veto, res)
         end
     end
     local dsm = defaults and defaults.stackMappings or {}

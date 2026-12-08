@@ -368,14 +368,18 @@ local function ResolveEntry(cooldownID)
     return info, live, base, live
 end
 
--- Presence is FrameLive for a bar frame, a nil check otherwise. Keyed on the
--- BASE spell: the live one can be secret and a secret table key throws.
+-- An icon follows its bar's pairing unless it keeps its own list (`ownBuffs`), which
+-- may be empty. Keyed on the BASE spell: the live one can be secret and a secret key throws.
+function ICON.BuffMaps(entry, baseSpellID)
+    if entry.ownBuffs then return entry.buffMaps end
+    local bm, id = CONFIG.buffMappings, ICON.EntryID(entry)
+    return bm and (bm[id] or (baseSpellID and bm[baseSpellID])) or nil
+end
+
+-- Presence is FrameLive for a bar frame, a nil check otherwise.
 -- Prefers a mapped buff that can be timed; a frame with no .Bar carries no duration.
-local function ActiveBuffFrame(cooldownID, baseSpellID)
+local function ActiveBuffFrame(maps)
     if not ns.GetPersistentBuffFrame then return nil end
-    local maps = CONFIG.buffMappings
-        and (CONFIG.buffMappings[cooldownID]
-             or (baseSpellID and CONFIG.buffMappings[baseSpellID]))
     if not maps then return nil end
 
     local fallback, fallbackID
@@ -398,13 +402,10 @@ end
 
 -- Forever: an entry naming a passive never goes live while its same-name buff is up.
 -- The entry itself counts, so an icon for the buff entry works unpaired.
-local function NamedBuffCdID(cooldownID, baseSpellID)
+local function NamedBuffCdID(cooldownID, maps)
     local AC = ns.AuraCompat
     if not (AC and AC.ApplicationsByCooldownName) then return nil end
     if cooldownID and AC.ApplicationsByCooldownName(cooldownID) ~= nil then return cooldownID end
-    local maps = CONFIG.buffMappings
-        and (CONFIG.buffMappings[cooldownID]
-             or (baseSpellID and CONFIG.buffMappings[baseSpellID]))
     if not maps then return nil end
     for _, mapData in ipairs(maps) do
         if mapData.unit ~= "target" then
@@ -812,9 +813,10 @@ local function PaintIcon(ic, entry, cfg)
         return false, false
     end
 
-    local buffFrame, buffCdID = ActiveBuffFrame(ICON.EntryID(entry), baseSpellID)
+    local buffMaps = ICON.BuffMaps(entry, baseSpellID)
+    local buffFrame, buffCdID = ActiveBuffFrame(buffMaps)
     local namedCdID
-    if not buffFrame and ns.IS_FOREVER then namedCdID = NamedBuffCdID(ICON.EntryID(entry), baseSpellID) end
+    if not buffFrame and ns.IS_FOREVER then namedCdID = NamedBuffCdID(ICON.EntryID(entry), buffMaps) end
     local glowing = IsGlowing(spellID)
     -- Matched on the entry, never its cooldownID: the same ability can sit on
     -- several strips as separate entries, and previewing one must not force the others.

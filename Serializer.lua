@@ -387,6 +387,18 @@ local function StackFieldsProblem(p)
             if SlotProblem(mapData) then return "pairings" end
         end
     end
+    -- An icon's own Buff 1 to 3 have the pairing shape and cap.
+    if type(p.iconList) == "table" then
+        for _, e in pairs(p.iconList) do
+            local own = type(e) == "table" and e.buffMaps or nil
+            if own ~= nil then
+                if type(own) ~= "table" or ListProblem(own, 3) then return "iconList" end
+                for _, mapData in pairs(own) do
+                    if SlotProblem(mapData) then return "iconList" end
+                end
+            end
+        end
+    end
     for _, sm in pairs(p.stackMappings or {}) do
         if type(sm) ~= "table" then return "stackMappings" end
         if sm.color ~= nil and not ns.ValidColour(sm.color) then return "stackMappings" end
