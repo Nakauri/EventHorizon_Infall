@@ -354,9 +354,10 @@ local function ApplyDimColour(s)
     s.dim:SetStatusBarColor(s.cr, s.cg, s.cb, (s.ca or 1) * (s.dimP or 30) / 100)
 end
 
--- The one place the dim copy follows its lane bar: every feed, colour and visibility.
+-- The one place the dim copy follows its lane bar: every feed, colour, alpha (a faded lane) and visibility.
 local function InstallMirror(s, bar)
     local dim = s.dim
+    hooksecurefunc(bar, "SetAlpha", function(_, a) dim:SetAlpha(a) end)
     hooksecurefunc(bar, "SetValue", function(_, v, interp) dim:SetValue(v, interp) end)
     hooksecurefunc(bar, "SetMinMaxValues", function(_, lo, hi) dim:SetMinMaxValues(lo, hi) end)
     hooksecurefunc(bar, "SetStatusBarColor", function(_, r, g, b, a)
@@ -394,6 +395,8 @@ local function EnsureLane(row, l)
     local okV, v = pcall(BarValue, bar)
     if okV and v ~= nil then s.dim:SetValue(v) end
     s.cr, s.cg, s.cb, s.ca = bar:GetStatusBarColor()
+    -- Seeded from the lane's fade flag, never GetAlpha (a playing pulse reads its animated alpha).
+    s.dim:SetAlpha(row["_estFade" .. l] and ns.LANE_FADE or 1)
     s.dim:Hide()
     PairOpen(s.pair)
     bar:SetParent(s.pair.above)

@@ -529,6 +529,8 @@ ns.CONFIG = {
     -- ApplyProfile skips nil keys, so a toggle with no default sticks at its last
     -- value for any profile seeded before it existed.
     estimateRuneCooldowns = false,
+    -- A buff or debuff time left that cannot be proved after a target swap: "faded", "full" or "empty".
+    estimateUnknown = "faded",
 
     customIcons = {},
 

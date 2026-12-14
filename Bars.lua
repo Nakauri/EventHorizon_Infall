@@ -1363,7 +1363,7 @@ local function CreateHiddenCooldown(rowRef, timerType)
                 EHF.UpdateDesaturation(rowRef)
             else
                 local sid = rowRef._cdFedID
-                if sid ~= nil and not issecretvalue(sid) then EHF.cdVerdict[sid], EHF.cdHold[sid] = false, nil end
+                if sid ~= nil and not issecretvalue(sid) then EHF.cdVerdict[sid] = false end
                 if ns.RecCdRow then ns.RecCdRow(rowRef, sid, false, "done") end
                 rowRef._cdRun = false
                 if rowRef.activeCdSlide then
@@ -2310,6 +2310,10 @@ function EHF.InstallBuffFrameHooks(frame)
             viewerScanDirty = true
         end)
     end
+    -- Runs on a target change right before the refresh that clears and sets the item's aura.
+    if frame.OnNewTarget then
+        hooksecurefunc(frame, "OnNewTarget", function(self) AC.NoteNewTarget(self) end)
+    end
     if frame.SetAuraInstanceInfo then
         hooksecurefunc(frame, "SetAuraInstanceInfo", function(self)
             AC.NoteAuraStart(self)
@@ -2558,23 +2562,15 @@ end
 EHF.cdVerdict = {}
 -- Moves on every charge or cooldown event and own cast; a charge row re-reads when it moved.
 EHF.chargeEpoch = 0
--- A cooldown with under one GCD left reads isOnGCD once a GCD outlasts it. Its verdict is
--- held through that GCD, at most 1.5 s: the spell stays locked until the GCD ends.
-EHF.cdHold = {}
-
+-- isOnGCD turning on mid-cooldown is the cooldown's end: what is left fits inside the GCD and the
+-- game's own time left reads zero there (docs/cooldown-end-signals.md).
 function EHF.SampledVerdict(sid, active, onGcd)
-    if not active then EHF.cdHold[sid] = nil return false end
-    if onGcd ~= true then EHF.cdHold[sid] = nil return true end
-    if EHF.cdVerdict[sid] ~= true then return false end
-    local hold = EHF.cdHold[sid]
-    if not hold then EHF.cdHold[sid] = GetTime() + 1.5 return true end
-    return GetTime() < hold
+    return active == true and onGcd ~= true
 end
 
 local function SetVerdict(row, spellID, v, src)
     if spellID ~= nil and not issecretvalue(spellID) then
         EHF.cdVerdict[spellID] = v
-        if not v then EHF.cdHold[spellID] = nil end
     end
     if ns.RecCdRow and row._cdRun ~= v then ns.RecCdRow(row, spellID, v, src) end
     row._cdRun = v
@@ -2601,8 +2597,6 @@ function EHF.RowCdRunning(row, spellID)
         v = true
     end
     v = v == true
-    local hold = v and spellID ~= nil and not issecretvalue(spellID) and EHF.cdHold[spellID]
-    if hold and GetTime() >= hold then v = false end
     SetVerdict(row, spellID, v, "flags")
     return v
 end
@@ -2756,16 +2750,39 @@ local BUFF_LANES = {
     { entry = _primaryBuffEntry, bar = "buffBar",        timer = "buff",
       dur = "activeBuffDuration",        mirror = "_auraMirrorCdID",       ends = "_windowEndsBuff",
       color = "resolvedBuffColor",       tracked = "trackedBuffAuraInstanceID",
-      slide = "activeBuffSlide",         pastClip = "pastBuffClip" },
+      slide = "activeBuffSlide",         pastClip = "pastBuffClip",    fade = "_estFade1" },
     { entry = _overlayBuffEntry, bar = "buffBarOverlay", timer = "overlay",
       dur = "activeBuffOverlayDuration", mirror = "_auraMirrorCdIDOverlay", ends = "_windowEndsOverlay",
       color = "resolvedOverlayColor",    tracked = "trackedOverlayAuraInstanceID",
-      slide = "activeOverlaySlide",      pastClip = "pastOverlayClip" },
+      slide = "activeOverlaySlide",      pastClip = "pastOverlayClip", fade = "_estFade2" },
     { entry = _thirdBuffEntry,   bar = "buffBarThird",   timer = "third",
       dur = "activeBuffThirdDuration",   mirror = "_auraMirrorCdIDThird",   ends = "_windowEndsThird",
       color = "resolvedThirdColor",      tracked = "trackedThirdAuraInstanceID",
-      slide = "activeThirdSlide",        pastClip = "pastThirdClip" },
+      slide = "activeThirdSlide",        pastClip = "pastThirdClip",   fade = "_estFade3" },
 }
+
+-- Lane alpha for a best guess after a target swap (estimate-swap-faded), as the 12.2 faded lane.
+EHF.LANE_FADE = 0.6
+ns.LANE_FADE = EHF.LANE_FADE
+function EHF.LaneFade(row, lane, on)
+    local bar = row[lane.bar]
+    if not bar then return end
+    if on then
+        row[lane.fade] = true
+        bar:SetAlpha(EHF.LANE_FADE)
+    elseif row[lane.fade] then
+        row[lane.fade] = nil
+        bar:SetAlpha(1)
+    end
+end
+
+-- A pooled row: every lane bar at full alpha, no pulse or faded best guess left from its old spell.
+function EHF.LaneFadeReset(row)
+    for _, lane in ipairs(BUFF_LANES) do
+        row[lane.fade] = nil
+        if row[lane.bar] then row[lane.bar]:SetAlpha(1) end
+    end
+end
 
 local function ResolveBuffColor(buffEntry)
     if buffEntry.hasCustomColor then
@@ -2811,6 +2828,7 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
         row[lane.tracked] = nil
         row[lane.mirror] = nil
         FeedHiddenCooldown(row, lane.timer, nil)
+        EHF.LaneFade(row, lane, false)
         if ns.RecLane then ns.RecLane(row, lane.timer, "none", nil) end
         return
     end
@@ -2824,12 +2842,14 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
 
     -- Glow lanes and user timers: no frame to resolve.
     local kind, payload
+    local faded = false
     if buffEntry.glowLane or buffEntry.namedPermanent then
         kind = "permanent"
     elseif buffEntry.timerDurObj then
         kind, payload = "durobj", buffEntry.timerDurObj
     else
         kind, payload = AC.ResolveFill(buffEntry.frame, buffEntry.unit)
+        faded = AC.FillFaded(buffEntry.frame)
     end
     if kind == "durobj" and payload ~= nil and payload == row["_doneP_" .. lane.timer] then
         kind, payload = nil, nil
@@ -2859,6 +2879,7 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
         row[lane.mirror] = nil
         FeedHiddenCooldown(row, lane.timer, nil)
     end
+    EHF.LaneFade(row, lane, faded and kind == "durobj")
     if ns.RecLane then
         local route = not kind and "unresolved" or buffEntry.glowLane and "glow"
             or buffEntry.namedPermanent and "byname" or buffEntry.reactiveWindow and "window"
@@ -3126,6 +3147,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
         and not (primaryBuff and primaryBuff.timerDurObj)
         and not (row._doneP_buff ~= nil and row._doneP_buff == row.activeBuffDuration)
     local laneRoute = "none"
+    local primaryFaded = false
     if potionWindowLive then
         -- Owned by the window. Reapplying it each tick makes the bar strobe.
         laneRoute = "potion"
@@ -3144,10 +3166,12 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
             else
                 fillKind, fillPayload, resolvedUnit =
                     AC.ResolveFill(primaryBuff.frame, primaryBuff.unit)
+                primaryFaded = AC.FillFaded(primaryBuff.frame)
             end
             if fillKind == "durobj" and fillPayload ~= nil and fillPayload == row._doneP_buff then
                 fillKind, fillPayload = nil, nil
             end
+            primaryFaded = primaryFaded and fillKind == "durobj"
             if resolvedUnit and resolvedUnit ~= primaryBuff.unit then
                 primaryBuff.unit = resolvedUnit
             end
@@ -3176,7 +3200,8 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 row.activeBuffDuration = (fillKind == "durobj") and fillPayload or nil
                 row._auraMirrorCdID = (fillKind == "mirror") and primaryBuff.frame.cooldownID or nil
 
-                if CONFIG.pandemicPulse then
+                -- A faded best guess never pulses.
+                if CONFIG.pandemicPulse and not primaryFaded then
                     row.cachedPandemicOwner = primaryBuff.frame
                     local panID = primaryBuff.frame and primaryBuff.frame.cooldownID
                     row.cachedPandemicCdID = (panID ~= nil and not issecretvalue(panID)) and panID or nil
@@ -3229,6 +3254,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
         end
         FeedHiddenCooldown(row, "buff", nil)
     end
+    EHF.LaneFade(row, BUFF_LANES[1], primaryFaded)
     if ns.RecLane then ns.RecLane(row, "buff", laneRoute, primaryBuff and primaryBuff.frame) end
 
     UpdateSecondaryLane(row, overlayBuff, BUFF_LANES[2])
@@ -3442,8 +3468,14 @@ local function ScheduleDeferredUpdate(delay)
     end)
 end
 
-local function UpdateBuffPastSlide(row, isActive, slideKey, clipKey, colorKey)
+local function UpdateBuffPastSlide(row, isActive, slideKey, clipKey, colorKey, faded)
     local slide = row[slideKey]
+    local f = faded and EHF.LANE_FADE or 1
+    -- The past splits where the lane's fade changed, so each part looks as its now line did.
+    if isActive and slide and not slide.detachTime and (slide.fade or 1) ~= f then
+        EHF.DetachPastSlide(slide)
+        row[slideKey], slide = nil, nil
+    end
     -- Waits for a colour. The repaint below only runs while one exists, so a
     -- slide spawned on a nil-colour tick keeps the default for its whole life.
     if isActive and not slide and row[colorKey] then
@@ -3455,8 +3487,8 @@ local function UpdateBuffPastSlide(row, isActive, slideKey, clipKey, colorKey)
     slide = row[slideKey]
     if slide and not slide.detachTime and row[colorKey] then
         local c = row[colorKey]
-        slide.color = c
-        slide.tex:SetVertexColor(c[1], c[2], c[3], c[4] or 0.7)
+        slide.color, slide.fade = c, f
+        slide.tex:SetVertexColor(c[1], c[2], c[3], (c[4] or 0.7) * f)
     end
 end
 
@@ -3829,7 +3861,7 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
                         row[lane.slide] = nil
                     end
                 else
-                    UpdateBuffPastSlide(row, shown, lane.slide, lane.pastClip, lane.color)
+                    UpdateBuffPastSlide(row, shown, lane.slide, lane.pastClip, lane.color, row[lane.fade])
                 end
             end
 
@@ -3920,10 +3952,8 @@ local function ResetBarState(bar)
     bar.resolvedOverlayColor = nil
     bar.resolvedThirdColor = nil
     bar.cachedPandemicOwner, bar.cachedPandemicCdID = nil, nil
-    if bar.buffPandemicAnim and bar.buffPandemicAnim:IsPlaying() then
-        bar.buffPandemicAnim:Stop()
-        bar.buffBar:SetAlpha(1.0)
-    end
+    if bar.buffPandemicAnim and bar.buffPandemicAnim:IsPlaying() then bar.buffPandemicAnim:Stop() end
+    EHF.LaneFadeReset(bar)
 
     bar.lastChargeDurObj = nil
     bar.lastCdDurObj = nil

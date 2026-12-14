@@ -267,17 +267,122 @@ end
 
 -- Aura start times
 
+-- false = the aura was set at a target swap and its start cannot be proved: no estimate.
 local auraStart = setmetatable({}, { __mode = "k" })
 local auraUpdatedAt = setmetatable({}, { __mode = "k" })
+
+-- Target swaps. The viewer runs OnNewTarget on an item right before the refresh that clears
+-- and sets its aura, so a set in that same moment is the swap, never an application.
+local swapAt = setmetatable({}, { __mode = "k" })
+local stampGUID = setmetatable({}, { __mode = "k" })
+local stampCd = setmetatable({}, { __mode = "k" })
+local swapMemory = {}
+local lastCast = {}
+local unnamedCastAt
+local SWAP_KEEP = 600
+-- A cast this long before leaving may still land on the old target (travel, refresh after SUCCEEDED).
+-- Equal to REFRESH_WINDOW below: on Forever a refresh cast may arrive up to that long after its update.
+local LAND_MARGIN = 1.5
+local PlainCdID
+-- An unprovable start at a swap: { best guess start, swap moment }. Absent = nothing to draw.
+local swapGuess = setmetatable({}, { __mode = "k" })
+
+function AC.NoteNewTarget(frame)
+    if frame then swapAt[frame] = GetTime() end
+end
+
+-- The player's choice for an aura start that cannot be proved: "faded", "full" or "empty".
+function AC.EstimateUnknown()
+    local v = ns.CONFIG and ns.CONFIG.estimateUnknown
+    if v == "full" or v == "empty" then return v end
+    return "faded"
+end
+
+-- The plain GUID of the unit the frame's aura sits on, when that unit is the target.
+local function AuraTargetGUID(frame)
+    local uOk, unit = pcall(function() return frame.auraDataUnit end)
+    if not uOk or unit == nil or issecret(unit) then return nil, nil end
+    if unit ~= "target" or not UnitGUID then return nil, unit end
+    local ok, guid = pcall(UnitGUID, "target")
+    if not ok or guid == nil or issecret(guid) or type(guid) ~= "string" then return nil, unit end
+    return guid, unit
+end
+
+-- Any own cast of the aura's spell since `since`, wherever it was aimed: a cast on one target can refresh another.
+local function CastSince(cdID, since)
+    if unnamedCastAt and unnamedCastAt >= since then return true end
+    local ids = AC.IdentityIDsForCooldown(cdID)
+    if not ids then return true end
+    for castID, at in pairs(lastCast) do
+        if at >= since then
+            for _, id in ipairs(ids) do
+                if id == castID or (ns.SameSpellByName and ns.SameSpellByName(id, castID) == true) then return true end
+            end
+        end
+    end
+    return false
+end
+
+-- Back on a target this aura was left on: its old start, when no cast since can have moved it and it still runs.
+-- Else nil, plus the best guess: the old start if still running, else now (run out = reapplied at an unknown time).
+local function RestoredStart(frame, guid, cdID, now)
+    if not cdID then return nil, now end
+    local byGUID = guid and swapMemory[cdID]
+    local m = byGUID and byGUID[guid]
+    if not m then return nil, now end
+    byGUID[guid] = nil
+    local start, left, guessed = m[1], m[2], m[3]
+    local _, dur = AC.GetLearnStateForFrame(frame)
+    dur = dur or AC.GetLearnedDuration(AC.GetConfigSpellID(frame))
+    local running = type(dur) == "number" and not issecret(dur) and start + dur > now
+    if running and not guessed and not CastSince(cdID, left - LAND_MARGIN) then return start end
+    return nil, running and start or now
+end
 
 -- Stamped on first assignment only. The hook fires on every RefreshData, and
 -- Blizzard calls ClearAuraInstanceInfo when the instance genuinely changes.
 function AC.NoteAuraStart(frame)
-    if frame and auraStart[frame] == nil then auraStart[frame] = GetTime() end
+    if not frame or auraStart[frame] ~= nil then return end
+    local now = GetTime()
+    local guid, unit = AuraTargetGUID(frame)
+    local cdID = PlainCdID(frame)
+    stampGUID[frame], stampCd[frame] = guid, cdID
+    swapGuess[frame] = nil
+    if swapAt[frame] ~= now or unit == "player" then
+        auraStart[frame] = now
+        return
+    end
+    local start, guess = RestoredStart(frame, guid, cdID, now)
+    auraStart[frame] = start or false
+    if not start and guess then swapGuess[frame] = { guess, now } end
 end
 
 function AC.ClearAuraStart(frame)
-    if frame then auraStart[frame], auraUpdatedAt[frame] = nil, nil end
+    if not frame then return end
+    local guid, cdID, start = stampGUID[frame], stampCd[frame], auraStart[frame]
+    local guess = start == false and swapGuess[frame]
+    if guid and cdID then
+        local now = GetTime()
+        local byGUID = swapMemory[cdID]
+        if swapAt[frame] == now and (start or guess) then
+            for _, list in pairs(swapMemory) do
+                for g, m in pairs(list) do
+                    if now - m[2] > SWAP_KEEP then list[g] = nil end
+                end
+            end
+            if not byGUID then
+                byGUID = {}
+                swapMemory[cdID] = byGUID
+            end
+            -- A guess is remembered as a guess, never as a known start; so is a start a later cast may have
+            -- refreshed (retail keeps the aura instance, so its start stays the first application).
+            byGUID[guid] = { start or guess[1], now, not start or CastSince(cdID, start + (ns.IS_FOREVER and LAND_MARGIN or 0.1)) }
+        elseif byGUID then
+            byGUID[guid] = nil
+        end
+    end
+    auraStart[frame], auraUpdatedAt[frame], stampGUID[frame], stampCd[frame] = nil, nil, nil, nil
+    swapGuess[frame] = nil
 end
 
 function AC.GetAuraStart(frame)
@@ -291,7 +396,7 @@ local REFRESH_WINDOW = 1.5
 local recentCasts = {}
 local usedCast = setmetatable({}, { __mode = "k" })
 
-local function PlainCdID(frame)
+PlainCdID = function(frame)
     local cdID = FrameCdID(frame)
     if cdID == nil or issecret(cdID) then return nil end
     return cdID
@@ -313,9 +418,12 @@ local function MatchingCast(frame, now)
     if not ids then return nil end
     local uOk, unit = pcall(function() return frame.auraDataUnit end)
     if not uOk or unit == nil or issecret(unit) then return nil end
+    -- A cast from before this frame's last target swap was aimed at the old target.
+    local floor = swapAt[frame]
     local best, bestID
     for castID, at in pairs(recentCasts) do
-        if now - at <= REFRESH_WINDOW and at ~= usedCast[frame] and (not best or at > best) then
+        if now - at <= REFRESH_WINDOW and at ~= usedCast[frame] and (not best or at > best)
+            and (not floor or at >= floor) then
             for _, id in ipairs(ids) do
                 if id == castID or ns.SameSpellByName(id, castID) then best, bestID = at, castID break end
             end
@@ -338,8 +446,15 @@ end
 
 -- onMoved(cdID) runs for each aura whose start moved, so its row redraws.
 function AC.NoteOwnCast(spellID, onMoved)
-    if not ns.IS_FOREVER or type(spellID) ~= "number" or issecret(spellID) then return end
+    if spellID == nil then return end
     local now = GetTime()
+    if issecret(spellID) then
+        unnamedCastAt = now
+        return
+    end
+    if type(spellID) ~= "number" then return end
+    lastCast[spellID] = now
+    if not ns.IS_FOREVER then return end
     for id, at in pairs(recentCasts) do
         if now - at > REFRESH_WINDOW then recentCasts[id] = nil end
     end
@@ -651,6 +766,11 @@ function AC.FillVia(frame)
     return frame and fillVia[frame]
 end
 
+-- True while the frame's last fill is the faded best guess after a target swap.
+function AC.FillFaded(frame)
+    return frame ~= nil and fillVia[frame] == "estimate-swap-faded"
+end
+
 local function ResolveFillInner(frame, unit)
     local spellID = AC.GetConfigSpellID(frame)
 
@@ -723,11 +843,22 @@ local function ResolveFillInner(frame, unit)
     local start = AC.GetAuraStart(frame)
     local dur = learnDur or AC.GetLearnedDuration(spellID)
     local key = learnKey or spellID
-    if dur and start then
+    if dur and (start or auraStart[frame] == false) then
         -- Flagged estimated either way: switched off still means the game is not
         -- feeding it, which is what the tooltip and the right click affordance say.
         if AC.IsEstimateAllowed(key) then
-            lastVia = "estimate"
+            if start then
+                lastVia = "estimate"
+            else
+                -- Unprovable after a target swap: the player's choice of faded guess, full bar or nothing.
+                local mode, guess = AC.EstimateUnknown(), swapGuess[frame]
+                if mode == "empty" or not guess then
+                    lastVia = "estimate-swap"
+                    return nil, nil, nil, true
+                end
+                lastVia = mode == "full" and "estimate-swap-full" or "estimate-swap-faded"
+                start = mode == "full" and guess[2] or guess[1]
+            end
             local durObj = C_DurationUtil.CreateDuration()
             durObj:SetTimeFromStart(start, dur)
             return "durobj", durObj, nil, true

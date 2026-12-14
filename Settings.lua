@@ -49,6 +49,7 @@ local DISPLAY_KEYS = {
     "growDirection", "extrasHeight", "extrasPosition",
     "swingStyle", "swingStripHeight", "swingRowStyle",
     "swingMeleePos", "swingRangedPos", "swingMeleeMode", "swingRangedMode", "swingRangeDim",
+    "estimateUnknown",
 }
 
 local COLOR_KEYS = {
@@ -7484,6 +7485,20 @@ local function BuildSettings()
     end)
     AddDispWidget(dotTickWidthSlider, function() return CONFIG.dotTicks end)
 
+    AddDispHeader("Estimated Bars")
+    AddDispDescription("Buffs and debuffs in Tracked Bars show their exact time left. Tracked Buffs icons only allow an estimate from your cast, and after a target swap the time left can't always be known.")
+    dispContent.estimateDropdown = CreateDropdown(dispContent, "Unknown Time Left", {
+        { value = "faded", text = "Faded Best Guess" },
+        { value = "full", text = "Full Bar" },
+        { value = "empty", text = "Empty" },
+    }, (CONFIG.estimateUnknown == "full" or CONFIG.estimateUnknown == "empty") and CONFIG.estimateUnknown or "faded",
+    function(v)
+        CONFIG.estimateUnknown = v
+        ns.SaveCurrentProfile()
+        for _, row in ipairs(ns.cooldownBars or {}) do row._buffDirty = true end
+    end)
+    AddDispWidget(dispContent.estimateDropdown)
+
     -- Static Height
     AddDispHeader("Static Height")
     AddDispDescription("Locks the frame to a fixed pixel height instead of growing and shrinking with the number of visible bars. Min bars sets the minimum row count before static height kicks in.")
@@ -7686,6 +7701,8 @@ local function BuildSettings()
         posYSlider:SetValue(py)
         smoothCheck:SetChecked(CONFIG.smoothBars or false)
         growUpCheck:SetChecked(CONFIG.growDirection == "UP")
+        dispContent.estimateDropdown:SetValue((CONFIG.estimateUnknown == "full" or CONFIG.estimateUnknown == "empty")
+            and CONFIG.estimateUnknown or "faded")
         dispFlow.Relayout()
     end
 
