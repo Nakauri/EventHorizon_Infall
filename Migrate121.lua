@@ -18,27 +18,59 @@ end
 
 -- Detection
 
--- Reads the live viewer, not GetCooldownViewerCategorySet, which returns
--- static categories and includes entries the player has since hidden.
-function M.FindAffected()
-    local out = {}
-    local viewer = _G.BuffIconCooldownViewer
-    local pool = viewer and viewer.itemFramePool
-    if not pool then return out end
+local function NameOf(cdID)
+    local iOk, info = pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo, cdID)
+    if iOk and info then
+        local sid = info.overrideSpellID or info.spellID
+        if sid then return C_Spell.GetSpellName(sid) end
+    end
+    return nil
+end
 
-    local seen = {}
+local function Untimed(cdID)
+    local SL = ns.SlotLanes
+    if not (SL and SL.EntryTiming) then return true end
+    return not SL.EntryTiming(cdID)
+end
+
+local VIEWERS = { "BuffIconCooldownViewer", "BuffBarCooldownViewer", "EssentialCooldownViewer",
+    "UtilityCooldownViewer" }
+
+-- Tracked Buffs icons, and buff pairings no viewer displays, that the game cannot time. Reads the live
+-- viewers, not GetCooldownViewerCategorySet, which includes entries the player has since hidden.
+function M.FindAffected()
+    local out, seen, shown = {}, {}, {}
+    local function Add(cdID)
+        if cdID == nil or seen[cdID] then return end
+        seen[cdID] = true
+        if Untimed(cdID) then
+            out[#out + 1] = { cooldownID = cdID, name = NameOf(cdID) or ("Cooldown " .. tostring(cdID)) }
+        end
+    end
     local ok = pcall(function()
-        for frame in pool:EnumerateActive() do
-            local cdID = frame.cooldownID
-            if cdID and not seen[cdID] then
-                seen[cdID] = true
-                local name
-                local iOk, info = pcall(C_CooldownViewer.GetCooldownViewerCooldownInfo, cdID)
-                if iOk and info then
-                    local sid = info.overrideSpellID or info.spellID
-                    if sid then name = C_Spell.GetSpellName(sid) end
+        for _, vname in ipairs(VIEWERS) do
+            local viewer = _G[vname]
+            local pool = viewer and viewer.itemFramePool
+            if pool then
+                for frame in pool:EnumerateActive() do
+                    local cdID = frame.cooldownID
+                    if cdID then
+                        shown[cdID] = true
+                        if vname == "BuffIconCooldownViewer" then Add(cdID) end
+                    end
                 end
-                out[#out + 1] = { cooldownID = cdID, name = name or ("Cooldown " .. tostring(cdID)) }
+            end
+        end
+        local bm = ns.CONFIG and ns.CONFIG.buffMappings
+        for _, row in ipairs(bm and ns.cooldownBars or {}) do
+            local maps = (row.cooldownID and bm[row.cooldownID]) or (row.baseSpellID and bm[row.baseSpellID])
+                or (row.spellID and bm[row.spellID])
+            for l = 1, maps and 3 or 0 do
+                local m = maps[l]
+                local ids = m and not m.customDuration and not m.glowSource and m.buffCooldownIDs
+                for i = 1, ids and #ids or 0 do
+                    if not shown[ids[i]] then Add(ids[i]) end
+                end
             end
         end
     end)
@@ -177,14 +209,15 @@ function M.ShowNote()
     win.body:SetText(
         "EventHorizon builds its bars from Blizzard's Cooldown Manager.\n\n"
         .. n:format(1) .. "Put the abilities you want as bars in the Essential section.\n\n"
-        .. n:format(2) .. "On the Buffs tab, drag their buffs and DoTs from Tracked Buffs "
-        .. "into Tracked Bars. Bars there keep exact time. Anything left in Tracked Buffs "
-        .. "is estimated from its length outside combat, so it misses refreshes and haste.\n\n"
+        .. n:format(2) .. "On the Buffs tab, drag their buffs and DoTs into Tracked Bars for the "
+        .. "most exact timing. Tracked Buffs works too: where addons cannot read a buff, the game "
+        .. "times it when it can, and Infall fades it when unsure. If the game cannot, the bar is "
+        .. "at best an estimate from your cast, which misses refreshes and haste.\n\n"
         .. n:format(3) .. "In EventHorizon's Bars tab, pair each ability with its buff or DoT, "
         .. "or let Pair Buffs Automatically in Toggles do it for you.\n\n"
         .. "Type /ehz to open EventHorizon any time. This guide is the Setup Guide button on its Bars tab."
     )
-    win.list:SetText(#list > 0 and ("Still estimated:\n" .. M.AffectedNames(list)) or "")
+    win.list:SetText(#list > 0 and ("The game cannot time these:\n" .. M.AffectedNames(list)) or "")
 
     Layout(win)
     SetActionsEnabled(not InCombatLockdown())

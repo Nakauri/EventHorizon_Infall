@@ -4760,7 +4760,7 @@ local function BuildSettings()
     noteBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:SetText(noteLabel)
-        GameTooltip:AddLine("How to set up your bars, and which of your buffs are still estimated.", 0.7, 0.7, 0.7, true)
+        GameTooltip:AddLine("How to set up your bars, and which of your buffs the game cannot time.", 0.7, 0.7, 0.7, true)
         GameTooltip:Show()
     end)
     noteBtn:SetScript("OnLeave", function() GameTooltip:Hide() end)
@@ -6737,10 +6737,9 @@ local function BuildSettings()
             if buffSectionHeaders[i] then buffSectionHeaders[i]:Hide() end
         end
 
-        -- Labels only annotated on 12.1; both are exact on earlier builds.
         local sections = {
-            { cat = 2, label = "Tracked Buffs (estimated timing)" },
-            { cat = 3, label = "Tracked Bars (exact timing)" },
+            { cat = 2, label = "Tracked Buffs" },
+            { cat = 3, label = "Tracked Bars (best timing)" },
         }
         local catLabel = {}
         local seen = {}
@@ -6864,9 +6863,19 @@ local function BuildSettings()
                     end
                     -- Asked of the ENTRY, and only once the fallback has had to run.
                     -- The learn key is shared with the never fed Essential entry.
-                    local estimatable = (learnState == "learned") and learnKey ~= nil
+                    local unfed = (learnState == "learned") and learnKey ~= nil
                         and ns.AuraCompat.IsEstimateUsed(buffCdID)
+                    -- Asked again at each look: a lane's reason is learned in combat. Only an entry
+                    -- the game cannot time is a real estimate, so only it gets the dot and toggle.
+                    local function Timing()
+                        local SL = ns.SlotLanes
+                        if not (SL and SL.EntryTiming) then return false, nil end
+                        local ok, why = SL.EntryTiming(buffCdID)
+                        return ok, not ok and SL.Reason(why) or nil
+                    end
+                    local estimatable = false
                     local function RefreshEstimateDot()
+                        estimatable = unfed and not Timing()
                         if not estimatable then btn.estimateDot:Hide() return end
                         local on = ns.AuraCompat.IsEstimateAllowed(learnKey)
                         btn.estimateDot:SetColorTexture(
@@ -6895,31 +6904,46 @@ local function BuildSettings()
                         if spellID then
                             GameTooltip:AddLine("SpellID: " .. spellID, 0.7, 0.7, 0.7)
                         end
+                        RefreshEstimateDot()
+                        local timed, reason = Timing()
+                        local GAME_TIMED = "Drawn faded when Infall cannot be sure of the time left."
                         if ns.AuraCompat then
                             local state, dur = learnState, learnDur
                             if secCat == 2 then
-                                -- Icons never carry timing, so the estimate is the whole story.
+                                -- Icons carry no timing an addon can read in combat: the game's own or the estimate.
                                 if state == "permanent" then
                                     GameTooltip:AddLine("Permanent buff, drawn as a full bar.", 0.5, 0.9, 0.5, true)
+                                elseif timed then
+                                    GameTooltip:AddLine("The game times this bar even where addons cannot read it, so it follows refreshes, haste and target swaps. " .. GAME_TIMED, 0.5, 0.9, 0.5, true)
                                 elseif state == "learned" then
-                                    GameTooltip:AddLine(string.format("Estimated at %.1fs. Will not follow refreshes or haste.", dur), 1, 0.82, 0, true)
+                                    GameTooltip:AddLine(string.format("Where addons cannot read it, it is estimated at %.1fs from your cast and misses refreshes and haste.", dur), 1, 0.82, 0, true)
                                 else
-                                    GameTooltip:AddLine("Length not measured. It can only be measured while the buff is up outside combat and outside instances, which is not possible for every buff.", 1, 0.5, 0.5, true)
+                                    GameTooltip:AddLine("No measured length yet. Where addons cannot read it, it draws nothing. It is measured while the buff is up outside combat and outside instances, which is not possible for every buff.", 1, 0.5, 0.5, true)
                                 end
-                            elseif secCat == 3 and estimatable then
+                                if state ~= "permanent" and not timed and reason then
+                                    GameTooltip:AddLine("The game cannot time it because " .. reason .. ".", 0.6, 0.6, 0.6, true)
+                                end
+                            elseif secCat == 3 and unfed then
                                 -- Only entries the game has actually left empty. The rest
                                 -- carry real timing and need no notice at all.
-                                GameTooltip:AddLine(string.format("The game does not feed this bar, so it is estimated at %.1fs.", dur), 1, 0.82, 0, true)
+                                if timed then
+                                    GameTooltip:AddLine("Blizzard leaves this bar empty, so the game times it another way. " .. GAME_TIMED, 0.5, 0.9, 0.5, true)
+                                else
+                                    GameTooltip:AddLine(string.format("Blizzard leaves this bar empty, so it is estimated at %.1fs from your cast and misses refreshes and haste.", dur), 1, 0.82, 0, true)
+                                    if reason then
+                                        GameTooltip:AddLine("The game cannot time it because " .. reason .. ".", 0.6, 0.6, 0.6, true)
+                                    end
+                                end
                             end
                         end
+                        if secCat == 2 and not timed and learnState ~= "permanent" then
+                            GameTooltip:AddLine("Shown as an icon in the Cooldown Manager. Move it to Tracked Bars for the most exact timing.", 1, 0.82, 0, true)
+                        end
                         if estimatable then
-                            if ns.AuraCompat.EstimateViewer(buffCdID) == "BuffIconCooldownViewer" then
-                                GameTooltip:AddLine("Shown as an icon in the Cooldown Manager. Move it to Tracked Bars for exact timing.", 1, 0.82, 0, true)
-                            end
                             if ns.AuraCompat.IsEstimateAllowed(learnKey) then
-                                GameTooltip:AddLine("Estimated bar: ON. Right click to switch it off for this buff.", 0.5, 0.9, 0.5, true)
+                                GameTooltip:AddLine("Cast estimate: ON. Used only when the game cannot time this buff. Right click to switch it off.", 0.5, 0.9, 0.5, true)
                             else
-                                GameTooltip:AddLine("Estimated bar: OFF. This buff draws nothing unless the game supplies real timing. Right click to switch it on.", 0.6, 0.6, 0.6, true)
+                                GameTooltip:AddLine("Cast estimate: OFF. If the game cannot time this buff, it draws nothing. Right click to switch it on.", 0.6, 0.6, 0.6, true)
                             end
                         end
                         GameTooltip:AddLine("Click to select, then click a Buff or Stack slot above.", 0.5, 0.8, 0.5, true)
@@ -7470,7 +7494,7 @@ local function BuildSettings()
     AddDispDescription("Notches along the top of a buff bar at each periodic tick.")
 
     local dotTicksCheck = CreateCheckbox(dispContent, "Enable DoT Tick Marks",
-        "Off by default. Notches along the top of a buff bar at each periodic tick. Only drawn for spells with a known tick rate.",
+        "Off by default. Notches along the top of a buff bar at each periodic tick. Only drawn for spells with a known tick rate. A buff set to Not Displayed in the Cooldown Manager may show none.",
         CONFIG.dotTicks, function(v)
         CONFIG.dotTicks = v
         ns.SaveCurrentProfile()
@@ -7485,8 +7509,8 @@ local function BuildSettings()
     end)
     AddDispWidget(dotTickWidthSlider, function() return CONFIG.dotTicks end)
 
-    AddDispHeader("Estimated Bars")
-    AddDispDescription("Buffs and debuffs in Tracked Bars show their exact time left. Tracked Buffs icons only allow an estimate from your cast, and after a target swap the time left can't always be known.")
+    AddDispHeader("Buff Timing")
+    AddDispDescription("Tracked Bars gives the most exact timing. Where addons cannot read a buff or debuff, the game times it when it can, faded when Infall is unsure. Otherwise Infall estimates from your cast, and this sets what an estimate shows after a target swap.")
     dispContent.estimateDropdown = CreateDropdown(dispContent, "Unknown Time Left", {
         { value = "faded", text = "Faded Best Guess" },
         { value = "full", text = "Full Bar" },
@@ -7815,7 +7839,7 @@ local function BuildSettings()
     end)
     AddTogWidget(clickthroughCheck)
 
-    local pastBarsCheck = CreateCheckbox(togContent, "Show Past Bars", "Show coloured history bars to the left of the now line", CONFIG.showPastBars ~= false, function(v)
+    local pastBarsCheck = CreateCheckbox(togContent, "Show Past Bars", "Show coloured history bars to the left of the now line. A buff set to Not Displayed in the Cooldown Manager has none.", CONFIG.showPastBars ~= false, function(v)
         CONFIG.showPastBars = v
         ns.SaveCurrentProfile()
     end)

@@ -2750,15 +2750,18 @@ local BUFF_LANES = {
     { entry = _primaryBuffEntry, bar = "buffBar",        timer = "buff",
       dur = "activeBuffDuration",        mirror = "_auraMirrorCdID",       ends = "_windowEndsBuff",
       color = "resolvedBuffColor",       tracked = "trackedBuffAuraInstanceID",
-      slide = "activeBuffSlide",         pastClip = "pastBuffClip",    fade = "_estFade1" },
+      slide = "activeBuffSlide",         pastClip = "pastBuffClip",    fade = "_estFade1",
+      idx = 1, fl = "_slotFL1", one = {} },
     { entry = _overlayBuffEntry, bar = "buffBarOverlay", timer = "overlay",
       dur = "activeBuffOverlayDuration", mirror = "_auraMirrorCdIDOverlay", ends = "_windowEndsOverlay",
       color = "resolvedOverlayColor",    tracked = "trackedOverlayAuraInstanceID",
-      slide = "activeOverlaySlide",      pastClip = "pastOverlayClip", fade = "_estFade2" },
+      slide = "activeOverlaySlide",      pastClip = "pastOverlayClip", fade = "_estFade2",
+      idx = 2, fl = "_slotFL2", one = {} },
     { entry = _thirdBuffEntry,   bar = "buffBarThird",   timer = "third",
       dur = "activeBuffThirdDuration",   mirror = "_auraMirrorCdIDThird",   ends = "_windowEndsThird",
       color = "resolvedThirdColor",      tracked = "trackedThirdAuraInstanceID",
-      slide = "activeThirdSlide",        pastClip = "pastThirdClip",   fade = "_estFade3" },
+      slide = "activeThirdSlide",        pastClip = "pastThirdClip",   fade = "_estFade3",
+      idx = 3, fl = "_slotFL3", one = {} },
 }
 
 -- Lane alpha for a best guess after a target swap (estimate-swap-faded), as the 12.2 faded lane.
@@ -2803,7 +2806,9 @@ local _buffLanes = {}
 
 
 -- Callers must test the lane is unclaimed first; these wipe the shared entry table.
-local function FillAuraLane(laneIdx, frame, mapData, unitHint, secretAuraSpellId)
+-- slotID: the paired entry whose frame matched, so slots time that aura only; nil (the row's own
+-- frame standing in) times every paired entry.
+local function FillAuraLane(laneIdx, frame, mapData, unitHint, secretAuraSpellId, slotID)
     local e = BUFF_LANES[laneIdx].entry
     wipe(e)
     e.frame = frame
@@ -2812,7 +2817,35 @@ local function FillAuraLane(laneIdx, frame, mapData, unitHint, secretAuraSpellId
     e.unit = unitHint
     e.secretAuraSpellId = secretAuraSpellId
     e.requireGlow = mapData.requireGlow
+    e.slotCdIDs = mapData.buffCooldownIDs
+    if slotID ~= nil then
+        local one = BUFF_LANES[laneIdx].one
+        one[1] = slotID
+        e.slotCdIDs = one
+    end
     return e
+end
+
+-- Routes whose lane asks the aura slots (SlotLanes.lua) for the game's timing: every estimate route, and a
+-- live frame with none. The player's OFF and Empty stop only the cast estimate, never the game's own timing.
+-- On EHF: Bars.lua sits near Lua's 200 local ceiling.
+EHF.SLOT_VIAS = {
+    ["estimate"] = true, ["estimate-swap-faded"] = true, ["estimate-swap-full"] = true,
+    ["estimate-spent"] = true, ["estimate-swap-faded-spent"] = true, ["estimate-swap-full-spent"] = true,
+    ["estimate-off"] = true, ["estimate-swap"] = true, ["none"] = true,
+}
+function EHF.EstimateVia(frame)
+    local via = frame and AC.FillVia and AC.FillVia(frame)
+    return via ~= nil and EHF.SLOT_VIAS[via] == true
+end
+
+-- A frame whose viewer the game hid stops updating; it is set aside only when the slots can time the
+-- pairing instead (no stack gate, no glow or custom timer), so a lane never loses its only source.
+function EHF.FrozenToSlots(frame, mapData, row, l)
+    if not (AC.ViewerFrozen and AC.ViewerFrozen(frame)) then return false end
+    if mapData.glowSource or mapData.customDuration then return false end
+    if ns.StackGate_LaneConfig and ns.StackGate_LaneConfig(mapData, row) then return false end
+    return ns.SlotLanes ~= nil and ns.SlotLanes.CanTime(mapData.buffCooldownIDs, frame, row, l)
 end
 
 -- Shared by lanes 2 and 3. Lane 1 is separate: pandemic pulse, variant name, potion window.
@@ -2822,6 +2855,8 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
     row[lane.ends] = buffEntry and buffEntry.reactiveEnds or nil
 
     if not buffEntry then
+        if row._slotLanes then ns.SlotLanes.Release(row, lane.idx) end
+        row[lane.fl] = nil
         bar:Hide()
         row[lane.dur] = nil
         row[lane.color] = nil
@@ -2841,19 +2876,31 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
     local lastPtr = "lastPtr_" .. lane.timer
 
     -- Glow lanes and user timers: no frame to resolve.
+    -- A frameless entry is drawn by its slots or not at all.
     local kind, payload
-    local faded = false
-    if buffEntry.glowLane or buffEntry.namedPermanent then
+    local faded, slotted = false, false
+    if buffEntry.frameless then
+        slotted = ns.SlotLanes.Use(row, lane.idx, bar, buffEntry, resolvedColor)
+    elseif buffEntry.glowLane or buffEntry.namedPermanent then
         kind = "permanent"
     elseif buffEntry.timerDurObj then
         kind, payload = "durobj", buffEntry.timerDurObj
     else
         kind, payload = AC.ResolveFill(buffEntry.frame, buffEntry.unit)
         faded = AC.FillFaded(buffEntry.frame)
+        if ns.SlotLanes.ON and EHF.EstimateVia(buffEntry.frame) then
+            slotted = ns.SlotLanes.Use(row, lane.idx, bar, buffEntry, resolvedColor)
+        end
     end
     if kind == "durobj" and payload ~= nil and payload == row["_doneP_" .. lane.timer] then
         kind, payload = nil, nil
     end
+    if slotted then
+        kind, payload, faded = "durobj", nil, false
+    elseif row._slotLanes then
+        ns.SlotLanes.Release(row, lane.idx)
+    end
+    row[lane.fl] = buffEntry.frameless and slotted or nil
     if kind == "permanent" then
         row[lane.dur] = nil
         row[lane.mirror] = nil
@@ -2865,7 +2912,7 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
             row[lastPtr] = true
         end
     elseif kind then
-        if not bar:IsShown() or (buffEntry.reactiveWindow and row[lastPtr] == true) then bar:SetValue(0) end
+        if slotted or not bar:IsShown() or (buffEntry.reactiveWindow and row[lastPtr] == true) then bar:SetValue(0) end
         row[lane.dur] = (kind == "durobj") and payload or nil
         row[lane.mirror] = (kind == "mirror") and buffEntry.frame.cooldownID or nil
         FeedHiddenCooldown(row, lane.timer, row[lane.dur])
@@ -2881,7 +2928,7 @@ local function UpdateSecondaryLane(row, buffEntry, lane)
     end
     EHF.LaneFade(row, lane, faded and kind == "durobj")
     if ns.RecLane then
-        local route = not kind and "unresolved" or buffEntry.glowLane and "glow"
+        local route = slotted and "slot" or not kind and "unresolved" or buffEntry.glowLane and "glow"
             or buffEntry.namedPermanent and "byname" or buffEntry.reactiveWindow and "window"
             or buffEntry.timerDurObj and "timer" or kind
         ns.RecLane(row, lane.timer, route, buffEntry.frame)
@@ -2927,14 +2974,15 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 if mapData.buffCooldownIDs then
                     for _, mappedID in ipairs(mapData.buffCooldownIDs) do
                         local buffFrame = buffViewerFrames[mappedID]
-                        if buffFrame and EHF.FrameLive(buffFrame) then
+                        if buffFrame and EHF.FrameLive(buffFrame) and not EHF.FrozenToSlots(buffFrame, mapData, row, mapIdx) then
                             local unitHint = mapData.unit or buffFrame.auraDataUnit or "player"
                             local secretAuraSpellId
                             if CONFIG.showVariantNames and buffFrame.auraInstanceID then
                                 secretAuraSpellId = AC.ReadAuraSpellID(buffFrame)
                             end
                             if mapIdx <= 3 and not _buffLanes[mapIdx] then
-                                _buffLanes[mapIdx] = FillAuraLane(mapIdx, buffFrame, mapData, unitHint, secretAuraSpellId)
+                                _buffLanes[mapIdx] = FillAuraLane(mapIdx, buffFrame, mapData, unitHint, secretAuraSpellId,
+                                    mappedID)
                             end
                             break
                         end
@@ -2970,7 +3018,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                             break
                         end
                     end
-                    if selfFrame and EHF.FrameLive(selfFrame)
+                    if selfFrame and EHF.FrameLive(selfFrame) and not EHF.FrozenToSlots(selfFrame, mapData, row, mapIdx)
                         and shares and not claimed and not wrongUnit then
                         local unitHint = mapData.unit or selfFrame.auraDataUnit or "player"
                         local secretAuraSpellId
@@ -3011,7 +3059,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                     if buffFrame and not buffFrame.auraInstanceID
                         and AC.AuraFill(buffFrame, mapData.unit) then
                         _buffLanes[mapIdx] = FillAuraLane(mapIdx, buffFrame, mapData,
-                            mapData.unit or "player", nil)
+                            mapData.unit or "player", nil, mappedID)
                         break
                     end
                 end
@@ -3124,6 +3172,43 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
         end
     end
 
+    -- Paired entries with no Cooldown Manager frame, or one in a viewer the game hid (its frames stop
+    -- updating): the aura slots time them by spell id. A live viewer's idle frame means the aura is down.
+    if mappings and ns.SlotLanes and ns.SlotLanes.ON then
+        for mapIdx, mapData in ipairs(mappings) do
+            -- A stack gate needs a count, and with no frame there is none to read.
+            if mapIdx <= 3 and not _buffLanes[mapIdx] and mapData.buffCooldownIDs
+                and not mapData.glowSource and not mapData.customDuration
+                and not (ns.StackGate_LaneConfig and ns.StackGate_LaneConfig(mapData, row)) then
+                local lane = BUFF_LANES[mapIdx]
+                local ids = lane.framelessIDs or {}
+                lane.framelessIDs = ids
+                wipe(ids)
+                local frozenUnit
+                for _, mappedID in ipairs(mapData.buffCooldownIDs) do
+                    -- An idle Essential or Utility tile is a frame too: the buff map holds it only while up.
+                    local bf = buffViewerFrames[mappedID] or persistentCooldownMap[mappedID]
+                    if not bf or EHF.FrozenToSlots(bf, mapData, row, mapIdx) then
+                        ids[#ids + 1] = mappedID
+                        local okU, u = pcall(AC.Field, bf, "auraDataUnit")
+                        if bf and okU and u ~= nil and not issecretvalue(u) then frozenUnit = frozenUnit or u end
+                    end
+                end
+                if #ids > 0 then
+                    local e = lane.entry
+                    wipe(e)
+                    e.frameless = true
+                    e.slotCdIDs = ids
+                    e.color = mapData.color or CONFIG.buffColor
+                    e.hasCustomColor = mapData.color ~= nil
+                    e.unit = mapData.unit or frozenUnit
+                    e.requireGlow = mapData.requireGlow
+                    _buffLanes[mapIdx] = e
+                end
+            end
+        end
+    end
+
     -- Glow-gated: suppress buff bar but preserve secretAuraSpellId for variant text.
     local primaryBuff, overlayBuff, thirdBuff = _buffLanes[1], _buffLanes[2], _buffLanes[3]
 
@@ -3148,6 +3233,8 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
         and not (row._doneP_buff ~= nil and row._doneP_buff == row.activeBuffDuration)
     local laneRoute = "none"
     local primaryFaded = false
+    row._slotFL1 = nil
+    if row._slotLanes and (potionWindowLive or not primaryBuff) then ns.SlotLanes.Release(row, 1) end
     if potionWindowLive then
         -- Owned by the window. Reapplying it each tick makes the bar strobe.
         laneRoute = "potion"
@@ -3159,7 +3246,11 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
         do
             -- Glow lanes and user timers: no frame to resolve.
             local fillKind, fillPayload, resolvedUnit
-            if primaryBuff.glowLane or primaryBuff.namedPermanent then
+            -- A frameless entry is drawn by its slots or not at all.
+            local slotted = false
+            if primaryBuff.frameless then
+                slotted = ns.SlotLanes.Use(row, 1, row.buffBar, primaryBuff, resolvedColor)
+            elseif primaryBuff.glowLane or primaryBuff.namedPermanent then
                 fillKind = "permanent"
             elseif primaryBuff.timerDurObj then
                 fillKind, fillPayload = "durobj", primaryBuff.timerDurObj
@@ -3167,15 +3258,24 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 fillKind, fillPayload, resolvedUnit =
                     AC.ResolveFill(primaryBuff.frame, primaryBuff.unit)
                 primaryFaded = AC.FillFaded(primaryBuff.frame)
+                if ns.SlotLanes.ON and EHF.EstimateVia(primaryBuff.frame) then
+                    slotted = ns.SlotLanes.Use(row, 1, row.buffBar, primaryBuff, resolvedColor)
+                end
             end
             if fillKind == "durobj" and fillPayload ~= nil and fillPayload == row._doneP_buff then
                 fillKind, fillPayload = nil, nil
             end
             primaryFaded = primaryFaded and fillKind == "durobj"
+            if slotted then
+                fillKind, fillPayload, primaryFaded = "durobj", nil, false
+                row._slotFL1 = primaryBuff.frameless or nil
+            elseif row._slotLanes then
+                ns.SlotLanes.Release(row, 1)
+            end
             if resolvedUnit and resolvedUnit ~= primaryBuff.unit then
                 primaryBuff.unit = resolvedUnit
             end
-            laneRoute = not fillKind and "unresolved" or primaryBuff.glowLane and "glow"
+            laneRoute = slotted and "slot" or not fillKind and "unresolved" or primaryBuff.glowLane and "glow"
                 or primaryBuff.namedPermanent and "byname" or primaryBuff.reactiveWindow and "window"
                 or primaryBuff.timerDurObj and "timer" or fillKind
             if fillKind == "permanent" then
@@ -3200,8 +3300,8 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                 row.activeBuffDuration = (fillKind == "durobj") and fillPayload or nil
                 row._auraMirrorCdID = (fillKind == "mirror") and primaryBuff.frame.cooldownID or nil
 
-                -- A faded best guess never pulses.
-                if CONFIG.pandemicPulse and not primaryFaded then
+                -- A faded best guess never pulses, nor a slotted lane: its cover must stay opaque.
+                if CONFIG.pandemicPulse and not primaryFaded and not slotted then
                     row.cachedPandemicOwner = primaryBuff.frame
                     local panID = primaryBuff.frame and primaryBuff.frame.cooldownID
                     row.cachedPandemicCdID = (panID ~= nil and not issecretvalue(panID)) and panID or nil
@@ -3213,7 +3313,7 @@ function EHF.UpdateBuffState(row, buffViewerFrames)
                     row.buffBar:SetAlpha(1.0)
                 end
 
-                if not row.buffBar:IsShown()
+                if slotted or not row.buffBar:IsShown()
                     or (primaryBuff.reactiveWindow and row.lastPtr_buff == true) then
                     row.buffBar:SetValue(0)
                 end
@@ -3417,7 +3517,7 @@ local function UpdateBars()
         local hasBuff = next(persistentBuffMap) ~= nil
         if not hasBuff and _G["BuffIconCooldownViewer"] then
             buffViewerWarningShown = true
-            print("|cff00ff00[Infall]|r Buff tracking requires the Cooldown Manager buff viewer to be visible. Set it to Always in CDM settings, then use /infall ecm to hide it.")
+            print("|cff00ff00[Infall]|r No Cooldown Manager buff frames found, so paired buffs have no past bars and some may not draw. Set the buff viewers to Always in Edit Mode, then type /infall ecm to hide them.")
         elseif hasBuff then
             buffViewerWarningShown = true
         end
@@ -3854,7 +3954,9 @@ EH_Parent:SetScript("OnUpdate", function(self, elapsed)
             for l = 1, 3 do
                 local lane = BUFF_LANES[l]
                 local lb = row[lane.bar]
-                local shown = lb and lb:IsShown() or false
+                -- A frameless slotted lane's bar stays shown as the slots' parent and Blizzard keeps slot
+                -- state secret, so it has no past; a framed one takes its frame's.
+                local shown = lb and lb:IsShown() and not row[lane.fl] or false
                 if ns.StackGate_PastUpdate and ns.StackGate_PastUpdate(row, l, shown, row[lane.color]) then
                     if row[lane.slide] then
                         EHF.DetachPastSlide(row[lane.slide])
@@ -3954,6 +4056,8 @@ local function ResetBarState(bar)
     bar.cachedPandemicOwner, bar.cachedPandemicCdID = nil, nil
     if bar.buffPandemicAnim and bar.buffPandemicAnim:IsPlaying() then bar.buffPandemicAnim:Stop() end
     EHF.LaneFadeReset(bar)
+    if bar._slotLanes or bar._slotWhy1 or bar._slotWhy2 or bar._slotWhy3 then ns.SlotLanes.ResetRow(bar) end
+    bar._slotFL1, bar._slotFL2, bar._slotFL3 = nil, nil, nil
 
     bar.lastChargeDurObj = nil
     bar.lastCdDurObj = nil
@@ -4898,7 +5002,10 @@ local function ForceViewersAlways()
             end
         end
     end
-    if allCorrect then return false end
+    if allCorrect then
+        if ns.ViewerGuard then ns.ViewerGuard.Settled() end
+        return false
+    end
 
     -- Settings need fixing: modify saved layout data via C_EditMode (no frame interaction)
     if not C_EditMode or not C_EditMode.GetLayouts or not C_EditMode.SaveLayouts then
@@ -4966,7 +5073,7 @@ local function ForceViewersAlways()
         return true
     end
     ns._editModeSaved = true
-    pcall(C_EditMode.SaveLayouts, layoutInfo)
+    if pcall(C_EditMode.SaveLayouts, layoutInfo) and ns.ViewerGuard then ns.ViewerGuard.Saved() end
     return true
 end
 
@@ -5274,7 +5381,9 @@ loginInitFrame:SetScript("OnEvent", function()
 
     -- must be after profile loading sets CONFIG
     -- Correct the CDM viewer settings to "Always" in layout data
-    if CONFIG.forceViewersAlways ~= false then ForceViewersAlways() end
+    if CONFIG.forceViewersAlways ~= false then ForceViewersAlways()
+    elseif ns.ViewerGuard then ns.ViewerGuard.Notice(ns.ViewerGuard.Off()) end
+    if ns.ViewerGuard then ns.ViewerGuard.Watch() end
     NormalizeGrowAnchor()
     ApplyCastBarVisibility()
     if CONFIG.clickthrough then

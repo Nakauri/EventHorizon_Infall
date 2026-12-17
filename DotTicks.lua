@@ -250,15 +250,84 @@ local function ModifiedLength(id, duration, mods)
     return (duration + flat / 1000) * mult, applied or "none"
 end
 
+-- Aura slot lanes: an aura's full length in seconds after the player's modifiers (AuraLengths.lua).
+-- nil plus a reason when there is no row, a flag says the length is not fixed, or a modifier the
+-- player may hold cannot be read: the lane then keeps its faded guess instead of a slot.
+local auraGen = 0
+function ns.AuraModGen() return auraGen end
+
+local function AuraModKnown(id)
+    local gear = ns.AURA_GEAR and ns.AURA_GEAR[id]
+    if gear then
+        if GearUnsure() then return nil end
+        return GearHas(gear)
+    end
+    if ns.IsTalentKnown ~= nil and ns.IsTalentKnown(id) == true then return true end
+    local k = ns.KnownSpell and ns.KnownSpell(id)
+    if k == nil then return nil end
+    return k == true
+end
+
+function ns.AuraFullLength(id)
+    if id == nil or issecret(id) then return nil, "secret" end
+    local base = ns.AURA_LENGTHS and ns.AURA_LENGTHS[id]
+    if not base then return nil, "no row" end
+    -- Flag 32 alone (a debuff) still has a length; SlotLanes decides where it can be matched.
+    local flag = ns.AURA_FLAGS and ns.AURA_FLAGS[id]
+    if flag and flag % 32 ~= 0 then return nil, "flag " .. flag end
+    local list = ns.AURA_LENGTH_MODS and ns.AURA_LENGTH_MODS[id]
+    if not list then return base / 1000 end
+    local flat, mult, done = 0, 1, nil
+    for i = 1, #list, MOD_STRIDE do
+        local mod = list[i]
+        if mod ~= done then
+            local known = AuraModKnown(mod)
+            if known == nil then return nil, "unread " .. mod end
+            local node, rank = list[i + 1], list[i + 3]
+            local have = node == 0 and (known and 1 or 0) or EntryRank(node, list[i + 2])
+            if have == NO_RANK then return nil, "unread rank " .. mod end
+            if (known or have >= 1) and ((rank == 0 and have >= 1) or (rank ~= 0 and rank == have)) then
+                if list[i + 4] == 1 then
+                    flat = flat + list[i + 5]
+                else
+                    mult = mult * (1 + list[i + 5] / 100)
+                end
+                done = mod
+            end
+        end
+    end
+    return (base + flat) / 1000 * mult
+end
+
+-- A talent, gear or spell change, or leaving combat (an unreadable rank is cached as unread until
+-- then), drops every cached answer; slot lanes re-ask on the next pass.
+local function ModsChanged()
+    modKnown, entryRank, equipped, silentKnown = {}, {}, nil, {}
+    auraGen = auraGen + 1
+    if ns.SlotLanes_ModsChanged then ns.SlotLanes_ModsChanged() end
+end
+
+if not ns.IS_FOREVER and CreateFrame then
+    local modFrame = CreateFrame("Frame")
+    for event in pairs(MOD_EVENTS) do pcall(modFrame.RegisterEvent, modFrame, event) end
+    pcall(modFrame.RegisterEvent, modFrame, "PLAYER_REGEN_ENABLED")
+    modFrame:SetScript("OnEvent", ModsChanged)
+end
+
 if ns.IS_FOREVER and CreateFrame then
     local cpFrame = CreateFrame("Frame")
     pcall(cpFrame.RegisterUnitEvent, cpFrame, "UNIT_POWER_FREQUENT", "player")
     pcall(cpFrame.RegisterEvent, cpFrame, "PLAYER_TARGET_CHANGED")
     pcall(cpFrame.RegisterEvent, cpFrame, "PLAYER_ENTERING_WORLD")
+    pcall(cpFrame.RegisterEvent, cpFrame, "PLAYER_REGEN_ENABLED")
     for event in pairs(MOD_EVENTS) do pcall(cpFrame.RegisterEvent, cpFrame, event) end
     cpFrame:SetScript("OnEvent", function(_, event, _, powerType)
+        if event == "PLAYER_REGEN_ENABLED" then
+            ModsChanged()
+            return
+        end
         if MOD_EVENTS[event] then
-            modKnown, entryRank, equipped, silentKnown = {}, {}, nil, {}
+            ModsChanged()
             if ns.ClearTalentCache then ns.ClearTalentCache() end
             if ns.OnModsChanged then ns.OnModsChanged() end
             return
@@ -375,12 +444,19 @@ local function WatchLanding(row, spellID, fromCast, period)
     local AC = ns.AuraCompat
     if not cdID or not ns.GetPersistentBuffFrame or not AC or not AC.FrameLive then return end
     local frame = ns.GetPersistentBuffFrame(cdID)
+    -- A frame whose viewer the game hid is stale: it backs no ticks, and its return is no landing.
+    if frame and AC.ViewerFrozen and AC.ViewerFrozen(frame) then
+        row._tickPairLive, row._tickDownAt, row._tickFrozen = false, nil, true
+        return
+    end
+    local wasFrozen = row._tickFrozen
+    row._tickFrozen = nil
     local live = (frame and AC.FrameLive(frame)) and true or false
     -- A target swap onto a DoT already up also turns the bar on; only a cast made
     -- since the last swap can land.
     local cast = row._tickCastAt
     local swap = ns.lastTargetSwap
-    if live and not row._tickPairLive and cast and (not swap or cast > swap) then
+    if live and not row._tickPairLive and not wasFrozen and cast and (not swap or cast > swap) then
         local now = GetTime()
         row._tickLandAt = now
         if now >= cast and now - cast < 2 then row._tickTravel = now - cast end
@@ -642,7 +718,8 @@ function ns.UpdateDotTicks(row)
         if ns.IS_FOREVER then
             backed = row._tickPairLive == true
         else
-            backed = row.buffBar ~= nil and row.buffBar:IsShown() and true or false
+            -- A frameless slotted lane keeps its bar shown while the aura is down.
+            backed = row.buffBar ~= nil and row.buffBar:IsShown() and not row._slotFL1 and true or false
         end
     elseif src == "latch" then
         backed = true

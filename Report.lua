@@ -7,7 +7,7 @@ local ADDON = ns.ADDON_NAME
 
 local GITHUB_URL = "https://github.com/Nakauri/EventHorizon_Infall/issues"
 local DISCORD_URL = "https://discord.gg/mR8xUUK"
-local LOG_SMALL, LOG_DETAILED = 300, 3000
+local LOG_SMALL, LOG_DETAILED = 300, 12000
 local WINDOW_LINES = 1000
 local MAX_ERRORS, MAX_BLOCKED, MAX_FLASHES = 25, 30, 50
 local SECRET_ERR = "Secret values are only allowed during untainted execution"
@@ -661,6 +661,12 @@ local function Capture(msg, stack, locals)
     }
     R.Log((ours and "error " or "taint error ") .. msg:sub(1, 120))
     if ours then Prompt() end
+end
+
+-- A fault found by a check rather than raised: counted with the errors so every report shows it.
+-- stack, when given, is where a caught error was raised.
+function R.Fault(msg, stack)
+    Capture(ADDON .. ": " .. msg, stack or "")
 end
 
 -- Runs at file load so load-time errors are caught, and again at login in case BugGrabber

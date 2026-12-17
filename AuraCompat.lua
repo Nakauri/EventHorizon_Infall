@@ -950,6 +950,14 @@ function AC.IsBuffViewerFrame(frame)
     return viewer == _G["BuffIconCooldownViewer"] or viewer == _G["BuffBarCooldownViewer"]
 end
 
+-- A frame whose viewer the game has hidden (Edit Mode visibility Hidden, or out of combat on In
+-- Combat): the viewer stops listening for aura and target changes, so the frame's state is stale.
+function AC.ViewerFrozen(frame)
+    local ok, viewer = pcall(AC.Field, frame, "viewerFrame")
+    if not ok or not viewer then return false end
+    return ns.PlainShown ~= nil and ns.PlainShown(viewer) == false
+end
+
 -- Liveness of a viewer frame. A bar frame answers with isActive; a secret read is
 -- unknown and falls back to the aura test every frame can answer.
 function AC.FrameLive(frame)
@@ -1059,3 +1067,138 @@ learnTicker:SetScript("OnEvent", function(_, event, unit)
     end
     C_Timer.NewTicker(2, AC.LearnVisible)
 end)
+
+-- Viewer visibility: Blizzard applies a saved Edit Mode layout only after a reload, and a viewer that
+-- is not on Always stops updating while hidden, which blanks Infall's aura history.
+do
+    local VG = {}
+    ns.ViewerGuard = VG
+
+    local VIEWERS = {
+        { "EssentialCooldownViewer", "Essential Cooldowns", "hideEssentialCD", "Hide Essential CDs" },
+        { "UtilityCooldownViewer", "Utility Cooldowns", "hideUtilityCD", "Hide Utility CDs" },
+        { "BuffIconCooldownViewer", "Tracked Buffs", "hideBuffIconCD", "Hide Buff Icons" },
+        { "BuffBarCooldownViewer", "Tracked Bars", "hideBuffBarCD", "Hide Buff Bars" },
+    }
+
+    -- Where the player hides these viewers with Infall: its own toggles, read live, never assumed on.
+    function VG.Where(off)
+        local cfg = ns.CONFIG or {}
+        local untick, named = {}, {}
+        for _, name in ipairs(off) do named[name] = true end
+        for _, v in ipairs(VIEWERS) do
+            if named[v[2]] and not cfg[v[3]] then untick[#untick + 1] = v[4] end
+        end
+        local it = #off == 1 and "it" or "them"
+        if #untick == 0 then return "Infall already hides " .. it .. " for you." end
+        return "To keep " .. it .. " off screen, let Infall hide " .. it .. ": type /ehz, open the Toggles tab and tick "
+            .. table.concat(untick, " and ") .. "."
+    end
+
+    local function Log(msg)
+        if ns.Report and ns.Report.Log then ns.Report.Log("viewers " .. msg) end
+    end
+
+    -- The viewers whose Edit Mode visibility is not Always, from Blizzard's own field.
+    function VG.Off()
+        local always = Enum and Enum.CooldownViewerVisibleSetting and Enum.CooldownViewerVisibleSetting.Always or 0
+        local off = {}
+        for _, v in ipairs(VIEWERS) do
+            local f = _G[v[1]]
+            local s = f and f.visibleSetting
+            if s ~= nil and not issecret(s) and type(s) == "number" and s ~= always then off[#off + 1] = v[2] end
+        end
+        return off
+    end
+
+    local lastNotice = ""
+    local HIDDEN_DIALOG = { button1 = OKAY or "Okay", timeout = 0, whileDead = true, hideOnEscape = true,
+        preferredIndex = 3 }
+
+    -- ask: also a popup, for the moment a player leaves Edit Mode having just switched a viewer off.
+    function VG.Notice(off, ask)
+        local key = table.concat(off, ", ")
+        if key == lastNotice then return end
+        lastNotice = key
+        if key == "" then return end
+        local it = #off == 1 and "it" or "them"
+        local stops = #off == 1 and "it stops" or "they stop"
+        print("|cff00ff00[Infall]|r Edit Mode visibility for " .. key .. " is not Always. While Blizzard hides "
+            .. it .. ", " .. stops .. " updating and Infall's aura history goes blank. Set " .. it
+            .. " to Always. " .. VG.Where(off))
+        Log("notice " .. key .. (ask and " with popup" or ""))
+        if not ask or not StaticPopupDialogs or InCombatLockdown() then return end
+        HIDDEN_DIALOG.text = key .. (#off == 1 and " is" or " are") .. " not set to Always in Edit Mode. While Blizzard"
+            .. " hides " .. it .. ", " .. stops .. " updating and Infall's aura history goes blank.\n\nOpen Edit Mode"
+            .. " and set " .. it .. " back to Always. " .. VG.Where(off)
+        StaticPopupDialogs.INFALL_VIEWER_HIDDEN = StaticPopupDialogs.INFALL_VIEWER_HIDDEN or HIDDEN_DIALOG
+        StaticPopup_Show("INFALL_VIEWER_HIDDEN")
+    end
+
+    local RELOAD_DIALOG = {
+        button1 = "Reload now",
+        button2 = "Later",
+        OnAccept = function() ReloadUI() end,
+        timeout = 0,
+        whileDead = true,
+        hideOnEscape = true,
+        preferredIndex = 3,
+    }
+
+    local waiter, pendingOff
+    local function Ask()
+        if InCombatLockdown() then
+            if not waiter then
+                waiter = CreateFrame("Frame")
+                waiter:SetScript("OnEvent", function(self)
+                    self:UnregisterAllEvents()
+                    Ask()
+                end)
+            end
+            waiter:RegisterEvent("PLAYER_REGEN_ENABLED")
+            Log("reload ask waits for combat to end")
+            return
+        end
+        Log("reload asked")
+        if not StaticPopupDialogs then return end
+        RELOAD_DIALOG.text = "Infall set Blizzard's cooldown viewers to Always in Edit Mode, so its timers stay live. "
+            .. VG.Where(pendingOff or {}) .. "\n\nBlizzard applies the change after a reload."
+        StaticPopupDialogs.INFALL_VIEWER_RELOAD = StaticPopupDialogs.INFALL_VIEWER_RELOAD or RELOAD_DIALOG
+        StaticPopup_Show("INFALL_VIEWER_RELOAD")
+    end
+
+    -- Bars.lua ForceViewersAlways calls this after its one login save. Asks only when a viewer still reads
+    -- off a second later, and once per change: a save that did not stick last session gets the chat line.
+    function VG.Saved()
+        C_Timer.After(1, function()
+            local off = VG.Off()
+            if #off == 0 then
+                Log("save applied without a reload")
+                if InfallDB then InfallDB.viewerSavePending = nil end
+                return
+            end
+            if InfallDB and InfallDB.viewerSavePending then
+                Log("save did not stick last session: " .. table.concat(off, ", "))
+                VG.Notice(off)
+                return
+            end
+            if InfallDB then InfallDB.viewerSavePending = true end
+            pendingOff = off
+            Ask()
+        end)
+    end
+
+    -- Every viewer already reads Always at login: an earlier save stuck.
+    function VG.Settled()
+        if InfallDB then InfallDB.viewerSavePending = nil end
+    end
+
+    -- Bars.lua's login pass calls this: Blizzard interactions wait for PLAYER_LOGIN.
+    function VG.Watch()
+        if VG.watching or not (EventRegistry and EventRegistry.RegisterCallback) then return end
+        VG.watching = true
+        EventRegistry:RegisterCallback("EditMode.Exit", function()
+            C_Timer.After(0, function() VG.Notice(VG.Off(), true) end)
+        end, VG)
+    end
+end
